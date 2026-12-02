@@ -124,12 +124,28 @@ def person_email(claims: dict) -> str:
     return str(claims.get("email") or claims.get("user_name") or "").strip().lower()
 
 
+def _on_list(email: str, entries) -> bool:
+    """An email on a list of emails and / or @domains."""
+    return bool(email) and any(email == a or (a.startswith("@") and email.endswith(a)) for a in entries)
+
+
 def allows(tenant: Tenant, claims: dict) -> bool:
     """Whether the verified person may use the tenant: on its list (an email, or their @domain), or
     anyone for a "signin" tenant, whose own SAP login then decides."""
     email = person_email(claims)
-    return bool(email) and (tenant.signin or any(email == a or (a.startswith("@") and email.endswith(a))
-                                                 for a in tenant.allowed))
+    return bool(email) and (tenant.signin or _on_list(email, tenant.allowed))
+
+
+def connector_users() -> tuple[str, ...]:
+    """CALM_CONNECTOR_USERS: emails and / or @domains (e.g. @syntax.com) who may use the Claude connector
+    without being given its role collection one by one. Empty: only the role collection lets people in."""
+    return tuple(a.lower() for a in re.split(r"[\s,;]+", os.getenv("CALM_CONNECTOR_USERS", "")) if a)
+
+
+def _connector_user(claims: dict) -> bool:
+    """On CALM_CONNECTOR_USERS and signed in with the company login: SAP's public login ("sap.default"),
+    which anyone can register an account with, never stands in for the role."""
+    return claims.get("origin") != "sap.default" and _on_list(person_email(claims), connector_users())
 
 
 def signin() -> dict | None:
@@ -196,7 +212,8 @@ def verified_person(token: str | None, require_role: bool = True) -> dict | None
     """The claims of a person's SAP sign-in token, once this server has verified it
     came from a SAP login it knows (signature, issuer, expiry) — else None. A token from the
     connector's own sign-in must also be meant for it (audience) and, unless require_role is
-    False, carry its scope (the person was given the connector's role collection)."""
+    False, carry its scope (the person was given the connector's role collection) or name someone on
+    CALM_CONNECTOR_USERS who signed in with the company login."""
     if not token:
         return None
     try:
@@ -218,7 +235,7 @@ def verified_person(token: str | None, require_role: bool = True) -> dict | None
                             options={"verify_aud": mine, "require": ["exp", "iss"]})
     except jwt.PyJWTError:
         return None
-    if mine and require_role and own["scope"] not in (claims.get("scope") or []):
+    if mine and require_role and own["scope"] not in (claims.get("scope") or []) and not _connector_user(claims):
         return None
     if claims.get("grant_type") in (None, "", "client_credentials") or not claims.get("user_name"):
         return None  # a key's token, not a person

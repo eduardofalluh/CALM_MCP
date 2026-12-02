@@ -43,7 +43,9 @@ The design follows the SuccessFactors Intelligence Platform (SIP) connector, whi
    - `https://<route>/mcp` answers 401.
 
    If the app didn't start, `cf logs syntax-calm-mcp --recent` says why. It refuses to start if the sign-in service isn't bound.
-5. **Give yourself the role.** In the cockpit: Security → Role Collections → **CALM MCP Claude** → Edit → Users → add your email, with the identity provider people log in with.
+5. **Give yourself the role.** In the cockpit: Security → Role Collections → **CALM MCP Claude** → Edit → Users → add your email, with the identity provider people log in with (business users).
+
+   To let a whole company in without adding anyone: set the app variable `CALM_CONNECTOR_USERS` to `@syntax.com` (emails and / or @domains) and restart. Anyone signing in with such an email through the company login then gets in without the role; SAP's public login (Default identity provider) never does, since anyone can register an account there. Claude then no longer asks for the role's scope, and the role collection still works for anyone else.
 6. **Add our own CALM and each client**, in your terminal. The secret is typed at a hidden prompt.
 
    ```bash
@@ -83,7 +85,7 @@ The design follows the SuccessFactors Intelligence Platform (SIP) connector, whi
 |---|---|
 | Add a client, change who may use it (or `signin`), set a new key | `scripts/btp_set_client.sh` |
 | Remove a client | `scripts/btp_set_client.sh --remove lutron` |
-| Let someone use the connector at all | Add them to the role collection CALM MCP Claude |
+| Let someone use the connector at all | Add them to the role collection CALM MCP Claude, or their @domain to `CALM_CONNECTOR_USERS` |
 | See who used which client | `cf logs syntax-calm-mcp --recent \| grep AUDIT` |
 | Deploy a new version | `git pull`, then `cf push`. When tool descriptions changed, people reconnect the connector. |
 | Cut everyone off | Delete the service key from step 7. Sign-ins already issued keep working until they expire (the subaccount's token lifetime). |

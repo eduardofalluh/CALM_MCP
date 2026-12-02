@@ -146,6 +146,26 @@ def test_btp_only_a_valid_connector_sign_in_with_the_role_gets_in(btp, monkeypat
     assert btp.post("/mcp", headers={"x-calm-client-id": "id", "x-calm-client-secret": "s"}).status_code == 401
 
 
+def test_btp_connector_users_get_in_by_domain_without_the_role(btp, monkeypatch):
+    monkeypatch.setenv("CALM_CONNECTOR_USERS", "@example.com, boss@partner.example")
+    prm = btp.get("/.well-known/oauth-protected-resource/mcp").json()
+    assert "scopes_supported" not in prm  # a scope the person lacks could stop the sign-in itself
+    r = btp.post("/mcp", json={})
+    assert r.status_code == 401 and "scope=" not in r.headers["www-authenticate"]
+    company = "agdc35gw-business"  # any origin but SAP's public login
+    for who in ("jane@example.com", "Boss@Partner.example"):
+        token = connector_token(email=who, scope=("openid",), origin=company)
+        assert btp.post("/mcp", headers={"Authorization": f"Bearer {token}"}).text == "reached the MCP"
+    for who, origin in (("jane@evil-example.com", company), ("jane@example.com.evil", company),
+                        ("jane@example.com", "sap.default")):  # SAP's public login never stands in for the role
+        token = connector_token(email=who, scope=("openid",), origin=origin)
+        assert btp.post("/mcp", headers={"Authorization": f"Bearer {token}"}).status_code == 403
+    role = connector_token(email="x@elsewhere.example", origin="sap.default")
+    assert btp.post("/mcp", headers={"Authorization": f"Bearer {role}"}).text == "reached the MCP"  # the role still works
+    bad = connector_token(email="jane@example.com", scope=("openid",), origin=company, aud=["someone-else"])
+    assert btp.post("/mcp", headers={"Authorization": f"Bearer {bad}"}).status_code == 401
+
+
 def test_btp_a_misbound_sign_in_is_refused_not_guessed(btp, monkeypatch):
     monkeypatch.setenv("CALM_SIGNIN_INSTANCE", "another-name")
     with pytest.raises(RuntimeError, match="not bound to this app"):

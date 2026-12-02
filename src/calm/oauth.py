@@ -119,9 +119,18 @@ def connector_metadata(mcp_url: str) -> dict:
         "bearer_methods_supported": ["header"],
         "resource_documentation": "https://help.sap.com/docs/cloud-alm-api",
     }
-    if own:
+    if own and _ask_scope():
         meta["scopes_supported"] = [own["scope"]]
     return meta
+
+
+def _ask_scope() -> bool:
+    """Whether Claude asks the connector's sign-in for its role scope. Not when CALM_CONNECTOR_USERS lets
+    people in without the role: asking for a scope someone lacks can stop their sign-in, and with no scope
+    asked SAP still puts every scope the person has (the role's too) in the token."""
+    from src.calm.tenants import connector_users
+
+    return not connector_users()
 
 
 def _challenge(mcp_url: str, error: str | None = None) -> str:
@@ -129,7 +138,7 @@ def _challenge(mcp_url: str, error: str | None = None) -> str:
 
     own = signin()
     value = f'Bearer resource_metadata="{issuer_for(mcp_url)}/.well-known/oauth-protected-resource/mcp"'
-    if own:
+    if own and _ask_scope():
         value += ', scope="%s"' % own["scope"]
     return value + (f', error="{error}"' if error else "")
 
