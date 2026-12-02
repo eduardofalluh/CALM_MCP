@@ -164,6 +164,14 @@ def test_btp_connector_users_get_in_by_domain_without_the_role(btp, monkeypatch)
     assert btp.post("/mcp", headers={"Authorization": f"Bearer {role}"}).text == "reached the MCP"  # the role still works
     bad = connector_token(email="jane@example.com", scope=("openid",), origin=company, aud=["someone-else"])
     assert btp.post("/mcp", headers={"Authorization": f"Bearer {bad}"}).status_code == 401
+    # XSUAA derives aud from scopes: without the connector's scope, only cid / azp say it was issued to the connector
+    no_role = connector_token(email="jane@example.com", scope=("openid", "uaa.user"), origin=company,
+                              aud=["openid", "uaa"], cid=CLIENT, azp=CLIENT)
+    assert btp.post("/mcp", headers={"Authorization": f"Bearer {no_role}"}).text == "reached the MCP"
+    other = connector_token(email="jane@example.com", scope=("openid",), origin=company, aud=["openid", "uaa"],
+                            cid="sb-another-app!t9", azp="sb-another-app!t9")
+    r = btp.post("/mcp", headers={"Authorization": f"Bearer {other}"})
+    assert r.status_code == 401 and 'error="invalid_token"' in r.headers["www-authenticate"]
 
 
 def test_btp_a_misbound_sign_in_is_refused_not_guessed(btp, monkeypatch):

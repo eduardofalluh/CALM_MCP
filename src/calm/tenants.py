@@ -224,19 +224,36 @@ def verified_person(token: str | None, require_role: bool = True) -> dict | None
     own = signin()
     if own and iss != own["issuer"]:
         return None  # on the Claude connector only its own sign-in says who someone is, never a client's login
+    mine = bool(own) and iss == own["issuer"]
     base = _issuers().get(iss) if isinstance(iss, str) else None
     key = _signing_key(base, kid) if base else None
     if key is None:
-        return None
-    mine = bool(own) and iss == own["issuer"]
+        return _refused(mine, "no matching signing key")
     try:
         claims = jwt.decode(token, key.key, algorithms=["RS256"], issuer=iss, leeway=30,
-                            audience=[own["xsappname"], own["clientid"]] if mine else None,
-                            options={"verify_aud": mine, "require": ["exp", "iss"]})
-    except jwt.PyJWTError:
-        return None
+                            options={"verify_aud": False, "require": ["exp", "iss"]})
+    except jwt.PyJWTError as exc:
+        return _refused(mine, type(exc).__name__)
+    if own and mine and not _for_connector(claims, own):
+        return _refused(mine, "issued for another client")
     if mine and require_role and own["scope"] not in (claims.get("scope") or []) and not _connector_user(claims):
         return None
     if claims.get("grant_type") in (None, "", "client_credentials") or not claims.get("user_name"):
-        return None  # a key's token, not a person
+        return _refused(mine, "not a person's sign-in")  # a key's token
     return claims
+
+
+def _for_connector(claims: dict, own: dict) -> bool:
+    """Issued for the connector: its app or client in aud, or issued to its client (cid / azp), which SAP's own
+    token validator also accepts. XSUAA derives aud from the token's scopes, so a person with none of the
+    connector's scopes (let in by CALM_CONNECTOR_USERS) can get a token whose aud names neither."""
+    aud = claims.get("aud") or []
+    aud = {aud} if isinstance(aud, str) else set(aud)
+    return bool(aud & {own["xsappname"], own["clientid"]}) or own["clientid"] in (claims.get("cid"), claims.get("azp"))
+
+
+def _refused(mine: bool, reason: str) -> None:
+    """Says why a connector sign-in was refused (never the token or who), so a failed Connect can be traced."""
+    if mine:
+        log.warning("Connector sign-in refused: %s", reason)
+    return None
