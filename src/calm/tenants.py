@@ -216,14 +216,15 @@ def verified_person(token: str | None, require_role: bool = True) -> dict | None
     CALM_CONNECTOR_USERS who signed in with the company login."""
     if not token:
         return None
+    own = signin()
     try:
         iss = jwt.decode(token, options={"verify_signature": False}).get("iss")
         kid = jwt.get_unverified_header(token).get("kid")
     except jwt.PyJWTError:
-        return None
-    own = signin()
+        return _refused(bool(own), "not a JWT")
     if own and iss != own["issuer"]:
-        return None  # on the Claude connector only its own sign-in says who someone is, never a client's login
+        # on the Claude connector only its own sign-in says who someone is, never a client's login
+        return _refused(True, "issued by another sign-in service")
     mine = bool(own) and iss == own["issuer"]
     base = _issuers().get(iss) if isinstance(iss, str) else None
     key = _signing_key(base, kid) if base else None

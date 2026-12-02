@@ -174,6 +174,17 @@ def test_btp_connector_users_get_in_by_domain_without_the_role(btp, monkeypatch)
     assert r.status_code == 401 and 'error="invalid_token"' in r.headers["www-authenticate"]
 
 
+def test_btp_every_refused_sign_in_says_why_in_the_log(btp, caplog):
+    caplog.set_level("INFO", logger="calm-mcp.tenants")
+    elsewhere = connector_token(iss="https://client.authentication.eu10.hana.ondemand.com/oauth/token")
+    for auth, why in (("", "without a sign-in"), ("Bearer not-a-jwt", "not a JWT"),
+                      (f"Bearer {elsewhere}", "another sign-in service"),
+                      (f"Bearer {connector_token(aud=['x'])}", "another client")):
+        caplog.clear()
+        assert btp.post("/mcp", headers={"Authorization": auth} if auth else {}).status_code == 401
+        assert why in caplog.text and "jane@" not in caplog.text  # the reason, never who
+
+
 def test_btp_a_misbound_sign_in_is_refused_not_guessed(btp, monkeypatch):
     monkeypatch.setenv("CALM_SIGNIN_INSTANCE", "another-name")
     with pytest.raises(RuntimeError, match="not bound to this app"):

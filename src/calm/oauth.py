@@ -10,6 +10,7 @@ See: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorizatio
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 
@@ -200,6 +201,10 @@ class OAuthMiddleware:
             token = token.strip() if scheme.lower() == "bearer" else ""
             if token and await run_in_threadpool(verified_person, token):
                 return None
+            if not token:
+                # a Connect's first probe has none; a Claude-User request without one means Claude got no sign-in
+                logging.getLogger("calm-mcp.tenants").info(
+                    "Connector request without a sign-in (%s)", headers.get("user-agent", "")[:40])
             if token and await run_in_threadpool(verified_person, token, False):
                 return JSONResponse(
                     {"error": "insufficient_scope",
