@@ -149,9 +149,10 @@ def test_btp_only_a_valid_connector_sign_in_with_the_role_gets_in(btp, monkeypat
 def test_btp_connector_users_get_in_by_domain_without_the_role(btp, monkeypatch):
     monkeypatch.setenv("CALM_CONNECTOR_USERS", "@example.com, boss@partner.example")
     prm = btp.get("/.well-known/oauth-protected-resource/mcp").json()
-    assert "scopes_supported" not in prm  # a scope the person lacks could stop the sign-in itself
+    # never no scope (Claude then asks for the sign-in's own list and fails); "openid" lets in people without the role
+    assert prm["scopes_supported"] == [f"{XSAPP}.Claude", "openid"]
     r = btp.post("/mcp", json={})
-    assert r.status_code == 401 and "scope=" not in r.headers["www-authenticate"]
+    assert r.status_code == 401 and f'scope="{XSAPP}.Claude openid"' in r.headers["www-authenticate"]
     company = "agdc35gw-business"  # any origin but SAP's public login
     for who in ("jane@example.com", "Boss@Partner.example"):
         token = connector_token(email=who, scope=("openid",), origin=company)
