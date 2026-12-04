@@ -638,6 +638,12 @@ async def main() -> int:
             check("test_plans come from test analytics: plan, status, test cases and results",
                   [(p.get("Test Plan"), p.get("Status"), p.get("Test Cases"), p.get("Results")) for p in plans]
                   == [("SIT Cycle 1", "In Testing", 1, {"Passed": 1})], f"got {plans}")
+            by_area = _payload(await _call(session, "test_plans", "get", resource_id="SIT Cycle 1",
+                                           data={"summarize_by": ["Scope", "Result"]}))
+            check("test_plans get counts the plan's results per scope on the server",
+                  by_area.get("Test Plan") == "SIT Cycle 1" and "Test Runs List" not in by_area
+                  and by_area.get("Groups") == [{"Scope": "(none)", "Result": "Passed", "Count": 1}]
+                  and by_area.get("Check", {}).get("Groups Add Up") is True, f"got {by_area}")
 
             runs = _list(await _call(session, "analytics", "list", project_id="P001",
                                      data={"provider": "DP_TESTS"}))

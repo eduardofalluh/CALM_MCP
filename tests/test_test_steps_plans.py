@@ -374,6 +374,33 @@ def test_resource_test_plans_get_returns_one_plan_or_says_not_found():
     assert missing["status"] == "not_found" and "No test plan named 'p9'" in missing["message"]
 
 
+def _plan_get(**data):
+    rows = [dict(r, scopeName="S2") if r["testcaseId"] == "tc2" else r for r in DP_TESTS_ROWS]
+    with patch("src.calm.client.get_analytics", return_value=rows):
+        return _fn()(Ctx(), resource="test_plans", operation="get", resource_id="SIT Cycle 1", data=data)
+
+
+def test_resource_test_plan_counts_results_per_scope_on_the_server():
+    out = _plan_get(summarize_by=["Scope", "Result"])
+    assert out["Test Plan"] == "SIT Cycle 1" and out["Test Runs"] == 4 and "Test Runs List" not in out
+    assert out["Groups"] == [
+        {"Scope": "S1", "Result": "In Progress", "Count": 1}, {"Scope": "S1", "Result": "Initial", "Count": 1},
+        {"Scope": "S1", "Result": "Passed", "Count": 1}, {"Scope": "S2", "Result": "Failed", "Count": 1}]
+    assert out["Total"] == 4 and out["Check"] == {"Rows Read": 4, "Matched": 4, "Groups Add Up": True}
+
+
+def test_resource_test_plan_takes_a_single_field_and_filters_runs():
+    per_scope = _plan_get(summarize_by="Scope")
+    failed = _plan_get(filter={"Result": "Failed"})
+    assert per_scope["Groups"] == [{"Scope": "S1", "Count": 3}, {"Scope": "S2", "Count": 1}]
+    assert failed["Total Matching"] == 1 and [r["Test Case"] for r in failed["Items"]] == ["Order"]
+
+
+def test_resource_test_plan_unknown_field_is_an_answer_naming_the_fields():
+    out = _plan_get(summarize_by=["Owner"])
+    assert out["status"] == "invalid_request" and "Tester ID" in out["message"] and "Scope" in out["message"]
+
+
 @pytest.mark.parametrize("op", ["create", "update", "delete"])
 def test_resource_test_plans_is_read_only(op):
     with pytest.raises(ValueError, match="not supported for test_plans"):

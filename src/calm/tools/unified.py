@@ -1273,6 +1273,13 @@ def register(mcp: FastMCP) -> None:
                 "Test Cases", "Test Runs" (a test case assigned to two testers is two
                 runs) and "Results" per run (e.g. Initial / In Progress / Passed /
                 Failed — they add up to Test Runs); get adds every run with its result.
+                "status per functional area / owner / scope / process" → get with
+                data={"summarize_by": ["Scope", "Result"]} (or "Process", "Tags",
+                "Priority"; filter {"Result": "Failed"} works too): exact counts per
+                group, made by the server. CALM's API does not say who tested or owns
+                a run (its "Tester ID" is an internal number, not a person — never
+                group by it as people): say so, and for owners by name count per
+                area and let the user map areas to owners.
                 Read from SAP Cloud ALM's test analytics, a daily snapshot —
                 say "as of <As Of>". A plan with no test case yet isn't listed.
                 (needs calm-api.analytics.read + calm-api.tests.read)
@@ -1531,8 +1538,11 @@ def register(mcp: FastMCP) -> None:
                     Returns the list fields plus Activities, Steps (Step "1.2",
                     Activity, Action, Instructions, Expected Result, Evidence
                     Required) and an Execution Results note.
-                - test_plans: list only; pass project_id to narrow. Returns an
-                    'unavailable' explanation when the scope or entity is missing.
+                - test_plans: list, or get by plan name; pass project_id to narrow.
+                    get takes summarize_by / filter over the plan's runs (fields:
+                    Test Case, Type, Result, Priority, Process, Scope, Tags).
+                    Returns an 'unavailable' explanation when the scope or entity
+                    is missing.
                 - analytics: list only. data={provider (DP_TASKS default,
                     DP_PROJECTS, DP_FEATURES; DP_TESTS = test execution status,
                     needs calm-api.tests.read), top (cap rows; default = all pages),
@@ -2592,7 +2602,13 @@ def register(mcp: FastMCP) -> None:
                 if operation == "get":
                     if not resource_id:
                         raise ValueError("resource_id is required for get: the test plan's name")
-                    return client.get_test_plan(h.token, resource_id, h.base_url, project_id=pid)
+                    plan = client.get_test_plan(h.token, resource_id, h.base_url, project_id=pid)
+                    # summarize_by / filter over the plan's runs (e.g. Result per Scope), counted here.
+                    extra = {k: v for k, v in d.items() if v is not None and k != "project_id"}
+                    if not extra:
+                        return plan
+                    runs = _cap_rows("test runs", _list_answer("test runs", plan["Test Runs List"], extra))
+                    return {**{k: v for k, v in plan.items() if k != "Test Runs List"}, **runs}
                 return client.get_test_plans(h.token, h.base_url, project_id=pid)
             except RuntimeError as exc:
                 if _is_not_authorized(exc):
