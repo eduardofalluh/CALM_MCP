@@ -163,6 +163,65 @@ def test_a_team_without_the_servers_graph_app_lets_nobody_in_and_says_why(team, 
     assert team.asked == [] and team.setup.opened == []
 
 
+@pytest.fixture
+def access(setup, monkeypatch):
+    """acme also lets in the people in the access file its PM keeps in SharePoint: erin is in it, dan isn't."""
+    from src.calm import access_files
+    monkeypatch.setenv("CALM_TENANT_ACME_ACCESS_FILE", "acme/CALM Access.xlsx")
+    monkeypatch.setenv("CALM_ACCESS_SITE", "https://contoso.sharepoint.com/sites/SAPCloudALMAccess")
+    for k in ("CALM_GRAPH_TENANT_ID", "CALM_GRAPH_CLIENT_ID", "CALM_GRAPH_CLIENT_SECRET"):
+        monkeypatch.setenv(k, "test-value")
+    monkeypatch.setattr(access_files, "_lists", {})
+    monkeypatch.setattr(access_files, "_problems", {})
+    read = []
+
+    def load(path):
+        read.append(path)
+        if state.error:
+            raise access_files.AccessFileError(state.error)
+        return frozenset({"erin@example.com"})
+    state = SimpleNamespace(setup=setup, read=read, error="")
+    monkeypatch.setattr(access_files, "_load", load)
+    return state
+
+
+def test_the_people_in_the_pms_access_file_get_the_client(access):
+    erin = _http({"Authorization": f"Bearer {_token('erin@example.com')}"})
+    h = get_calm_headers(erin, "acme")
+    assert h.token == "acme-id-token" and h.user_email == "erin@example.com"
+    assert tenant_names(erin) == ["acme"]
+    dan = _http({"Authorization": f"Bearer {_token('dan@example.com')}"})
+    with pytest.raises(ValueError, match="nor in its access file. Ask the project's PM to add you to the client's "
+                                         "SAP Cloud ALM access file"):
+        get_calm_headers(dan, "acme")
+    assert access.read == ["acme/CALM Access.xlsx"]  # read once, then kept for everyone
+    get_calm_headers(_http({"Authorization": f"Bearer {_token('jane.doe@example.com')}"}), "acme")  # on the list
+    get_calm_headers(LOCAL, "acme")  # a local MCP is the user's own: no check
+    assert access.read == ["acme/CALM Access.xlsx"]
+
+
+def test_an_access_file_the_server_cant_read_lets_nobody_in_and_says_why(access, monkeypatch):
+    access.error = "Microsoft refused to read the file (HTTP 403): the Graph app needs Sites.Selected"
+    erin = _http({"Authorization": f"Bearer {_token('erin@example.com')}"})
+    with pytest.raises(ValueError, match="couldn't be read just now \\(Microsoft refused.*Try again in a minute"):
+        get_calm_headers(erin, "acme")
+    monkeypatch.delenv("CALM_ACCESS_SITE")
+    with pytest.raises(ValueError, match="can't read that file yet.*CALM_ACCESS_SITE"):
+        get_calm_headers(erin, "acme")
+    assert access.setup.opened == []
+
+
+def test_an_access_file_and_a_project_team_together(access, monkeypatch):
+    from src.calm import entra_groups
+    monkeypatch.setenv("CALM_TENANT_ACME_ALLOWED_GROUPS", TEAM)
+    monkeypatch.setattr(entra_groups, "_answers", {})
+    monkeypatch.setattr(entra_groups, "_member_of", lambda email, groups: set())
+    dan = _http({"Authorization": f"Bearer {_token('dan@example.com')}"})
+    with pytest.raises(ValueError, match="nor in its access file or its project team. Ask the project's PM to add "
+                                         "you to the client's SAP Cloud ALM access file or the project's Team"):
+        get_calm_headers(dan, "acme")
+
+
 def test_signed_in_to_that_very_tenant_uses_the_persons_token(setup):
     own = _token("jane.doe@example.com", auth=ACME_AUTH)
     h = get_calm_headers(_http({"Authorization": f"Bearer {own}"}), "acme")

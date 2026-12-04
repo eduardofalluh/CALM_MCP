@@ -6,7 +6,7 @@
 # Needs the cf CLI, logged in to the space as Space Developer (docs/BTP_DEPLOY.md).
 set -euo pipefail
 APP="${CALM_MCP_APP:-syntax-calm-mcp}"
-FIELDS="IDENTITY_ZONE REGION_ZONE CLIENT_ID CLIENT_SECRET ALLOWED_USERS"
+FIELDS="IDENTITY_ZONE REGION_ZONE CLIENT_ID CLIENT_SECRET ALLOWED_USERS ALLOWED_GROUPS ACCESS_FILE"
 command -v cf >/dev/null || { echo "Install the cf CLI and log in first (docs/BTP_DEPLOY.md)."; exit 1; }
 
 upper() { printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_'; }
@@ -20,17 +20,19 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
-echo "Leave a value empty to keep what is set now (all five are needed for a new client)."
+echo "Leave a value empty to keep what is set now (a new client needs the first four, and a list or an access file)."
 read -rp "Client short name people will use (e.g. lutron): " name
 NAME=$(upper "$name"); check_name "$NAME"
 read -rp "Identity zone (identityzone in its CALM API key): " zone
 read -rp "Region (in the key's url, e.g. us10 or eu10): " region
 read -rp "Client ID (clientid): " cid
 read -rsp "Client secret (clientsecret; typing is hidden): " secret; echo
-read -rp "Who may use it (emails and/or @domains, comma separated; or signin = each person signs in with the client's own SAP login): " users
+read -rp "Who may use it (emails and/or @domains, comma separated; Enter for none when its PM keeps an access file): " users
+read -rp "Its PM's access file, in the access site's library (e.g. lutron/CALM Access.xlsx; Enter for none): " access_file || access_file=""
 
 [ -z "$zone" ] || [[ "$zone" =~ ^[a-z0-9][a-z0-9-]{1,62}$ ]] || { echo "Identity zone: lower-case letters, digits and -."; exit 1; }
 [ -z "$region" ] || [[ "$region" =~ ^[a-z0-9][a-z0-9-]{1,19}$ ]] || { echo "Region: e.g. us10, eu10."; exit 1; }
+[ -z "$access_file" ] || [[ "$access_file" =~ ^[^/:*?\"\<\>\|#%]+(/[^/:*?\"\<\>\|#%]+)*\.xlsx$ ]] || { echo "Access file: a path like lutron/CALM Access.xlsx"; exit 1; }
 
 changed=0
 set_var() {
@@ -45,6 +47,7 @@ set_var REGION_ZONE "$region"
 set_var CLIENT_ID "$cid"
 set_var CLIENT_SECRET "$secret"
 set_var ALLOWED_USERS "$users"
+set_var ACCESS_FILE "$access_file"
 unset secret
 [ "$changed" = 1 ] || { echo "Nothing to change."; exit 0; }
 cf restart "$APP" --strategy rolling >/dev/null

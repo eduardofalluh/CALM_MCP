@@ -165,6 +165,7 @@ def register(mcp: FastMCP) -> None:
             return {
                 "Clients": [{"Name": n, "Tenant": t.identity_zone, "Address": t.base_url,
                              "Allowed Users": list(t.allowed), "Allowed Groups": list(t.groups),
+                             "Access File": t.access_file,
                              "Set": ("on the server (change it in the deployment)" if n in server
                                      else f"from a chat, {stored[n].get('added_at', '')}")}
                             for n, t in sorted(tenants.configured().items())],

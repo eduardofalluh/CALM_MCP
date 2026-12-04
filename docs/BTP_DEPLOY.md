@@ -54,6 +54,7 @@ The design follows the SuccessFactors Intelligence Platform (SIP) connector, whi
 
    - **Our own CALM:** name `syntax`, zone `illumiti-corp-cloudalm`, region `eu10`, the internal CALM API key, and `@syntax.com` or named people. It is what "default" means.
    - **Each client:** a short name (`lutron`), the zone, region and key from that client's CALM API service key, and who may use it: the people allowed (`CALM_TENANT_<NAME>_ALLOWED_USERS`), its project team (next point), or both.
+   - **An access file the PM keeps (recommended):** each client gets one Excel file in one locked SharePoint site, and its PM adds and removes the people who may use that client's CALM. The server reads it itself with its Microsoft Graph app; changes apply within 5 minutes. Set up once (see "PMs keep the list: access files" below), then per client set `CALM_TENANT_<NAME>_ACCESS_FILE` to the file's path in the site's library, e.g. `lutron/CALM Access.xlsx`.
    - **The project team instead of a list:** set `CALM_TENANT_<NAME>_ALLOWED_GROUPS` to the object ID of the project's Team / Microsoft 365 group (the one behind its SharePoint; in Teams: the team's ⋯ → Get link to team, the `groupId=` part), several separated by commas. Its members, nested groups included, may use that client, so the PM manages access by managing the team: someone added or removed gets or loses access within 5 minutes. Done once for the whole server: IT registers an app in Microsoft Entra with the application permissions **User.ReadBasic.All** and **GroupMember.Read.All** (admin consent) and a client secret, and you set `CALM_GRAPH_TENANT_ID`, `CALM_GRAPH_CLIENT_ID` and `CALM_GRAPH_CLIENT_SECRET` as app variables. Without them nobody gets in by team, and they're told why. A group with hidden membership also needs **Member.Read.Hidden**.
    - **`signin` does not work with SAP's Cloud ALM API service** (tested 2026-12-04 on our own instance: it keeps `credential-types` but drops the `redirect-uris` and `grant-types` below, so SAP answers "redirect_uri does not match the configuration"). Use a list or the project team. Kept for reference:
    - **`signin` instead of a list:** each person signs in with the client's own SAP login the first time they open it in a chat (Claude shows a link), and the client's SAP decides who gets in. No list to keep, and CALM records the person instead of "API". The client's BTP admin does this once on their CALM API service instance:
@@ -81,11 +82,36 @@ The design follows the SuccessFactors Intelligence Platform (SIP) connector, whi
    - "which SAP Cloud ALM tenants can I use?"
 10. **Roll out.** Add people to the role collection, and to the clients they work on (`scripts/btp_set_client.sh`; Enter keeps every other value).
 
+## PMs keep the list: access files
+
+Each client's CALM can be opened by the people its PM lists in an Excel file. The PM edits only their own client's file; the server reads every file with its own app, so consultants never see them.
+
+**Once for the whole server**
+1. **The access site.** A SharePoint site only you and a backup own, e.g. "SAP Cloud ALM Access" (Team site, Private, no members). In its Site permissions, check that "Everyone except external users" isn't listed, and set Site sharing to "Only site owners can share files, folders, and the site".
+2. **The Graph app** (IT, Microsoft Entra admin center → App registrations → New registration, e.g. "SAP Cloud ALM MCP"): API permissions → Microsoft Graph → Application → **Sites.Selected**, then **Grant admin consent** (needs a Privileged Role Administrator or Global Administrator). Certificates & secrets → New client secret.
+3. **Read access to the access site only** (a SharePoint Administrator, e.g. in Graph Explorer; it needs Sites.FullControl.All): find the site's id with `GET https://graph.microsoft.com/v1.0/sites/<host>:/sites/<site>?$select=id`, then
+
+   ```http
+   POST https://graph.microsoft.com/v1.0/sites/<site id>/permissions
+   {"roles": ["read"], "grantedToIdentities": [{"application": {"id": "<the app's client ID>", "displayName": "SAP Cloud ALM MCP"}}]}
+   ```
+4. **App variables**, then restart: `CALM_GRAPH_TENANT_ID` (the directory / tenant ID), `CALM_GRAPH_CLIENT_ID`, `CALM_GRAPH_CLIENT_SECRET` and `CALM_ACCESS_SITE` = the site's address, e.g. `https://<company>.sharepoint.com/sites/SAPCloudALMAccess`.
+
+**Per client**
+1. In the site's Documents library, make a folder named after the client (`lutron`) and put the template in it as `CALM Access.xlsx`.
+2. Share **the file, not the folder**, with the project's PM: Can edit. A PM can't move a file out of its folder, so it can't be made to stand for another client's; a renamed file is simply not found, and nobody gets in by it.
+3. Set `CALM_TENANT_LUTRON_ACCESS_FILE` = `lutron/CALM Access.xlsx` (with the client's key, `scripts/btp_set_client.sh`) and restart.
+
+**The file:** the first sheet with an **Email** column (moved columns, other columns and a title above are fine). **Until** is optional: empty = no end date, a past date = no access. One person per row, full email addresses only (no @domains). A row that isn't an email or a date is left out and logged by row number.
+
+**When it can't be read** (missing, renamed, no permission, not an .xlsx), nobody gets in by that file, people are told it couldn't be read, it is asked again after a minute, and the log says why (never anyone's name). The access file sits beside the ALLOWED_USERS list and a project team: any of them lets a person in.
+
 ## Day to day
 
 | Task | How |
 |---|---|
 | Add a client, change who may use it (or `signin`), set a new key | `scripts/btp_set_client.sh` |
+| Let a client's PM manage who may use it | App variable `CALM_TENANT_<NAME>_ACCESS_FILE` = the path of its file in the access site ("PMs keep the list" above), then restart. From then on the PM edits the file. |
 | Let a project team use a client | App variable `CALM_TENANT_<NAME>_ALLOWED_GROUPS` = the team's group ID, then restart. From then on the PM adds and removes people in the team. |
 | Remove a client | `scripts/btp_set_client.sh --remove lutron` |
 | Let someone use the connector at all | Add them to the role collection CALM MCP Claude, or their @domain to `CALM_CONNECTOR_USERS` |

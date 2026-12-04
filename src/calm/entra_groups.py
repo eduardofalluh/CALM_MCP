@@ -32,7 +32,7 @@ log = logging.getLogger("calm-mcp.groups")
 GRAPH = "https://graph.microsoft.com/v1.0"
 TTL = 300.0
 _GROUP_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-_EMAIL = re.compile(r"^[^@\s'\"/\\?#%&]+@[^@\s'\"/\\?#%&]+\.[^@\s'\"/\\?#%&]+$")
+EMAIL = re.compile(r"^[^@\s'\"/\\?#%&]+@[^@\s'\"/\\?#%&]+\.[^@\s'\"/\\?#%&]+$")
 _token: tuple[float, str] | None = None
 _answers: dict[tuple[str, str], tuple[float, bool]] = {}
 
@@ -74,7 +74,7 @@ def _graph_token() -> str:
     return _token[1]
 
 
-def _graph(method: str, path: str, **kwargs) -> requests.Response:
+def graph(method: str, path: str, **kwargs) -> requests.Response:
     url = GRAPH + path
     headers = {"Authorization": f"Bearer {_graph_token()}", "Accept": "application/json"}
     # checkMemberGroups is a POST that changes nothing, so it may be sent again.
@@ -88,16 +88,16 @@ def _member_of(email: str, groups: list[str]) -> set[str]:
     found: set[str] = set()
     for i in range(0, len(groups), 20):  # Graph checks at most 20 groups per call
         chunk = groups[i:i + 20]
-        resp = _graph("POST", f"/users/{user}/checkMemberGroups", json={"groupIds": chunk})
+        resp = graph("POST", f"/users/{user}/checkMemberGroups", json={"groupIds": chunk})
         if resp.status_code == 404 and by_name:
             # Their sign-in name isn't this email: find them by email address instead.
-            look = _graph("GET", "/users", params={"$filter": f"mail eq '{email}'", "$select": "id"})
+            look = graph("GET", "/users", params={"$filter": f"mail eq '{email}'", "$select": "id"})
             look.raise_for_status()
             ids = [u.get("id") for u in look.json().get("value", []) if u.get("id")]
             if len(ids) != 1:
                 return found  # nobody, or more than one person, with that email: not a member
             user, by_name = quote(str(ids[0]), safe=""), False
-            resp = _graph("POST", f"/users/{user}/checkMemberGroups", json={"groupIds": chunk})
+            resp = graph("POST", f"/users/{user}/checkMemberGroups", json={"groupIds": chunk})
         resp.raise_for_status()
         found |= {str(g).lower() for g in resp.json().get("value", [])}
     return found
@@ -107,7 +107,7 @@ def is_member(email: str, groups) -> bool:
     """Whether the verified person is in one of ``groups``. Fails closed."""
     email = (email or "").strip().lower()
     groups = [str(g) for g in groups or ()]
-    if not groups or not _EMAIL.match(email):
+    if not groups or not EMAIL.match(email):
         return False
     if not ready():
         log.warning("ALLOWED_GROUPS is set but the server has no Graph app (CALM_GRAPH_*): nobody gets in by team")

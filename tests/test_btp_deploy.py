@@ -92,9 +92,21 @@ def test_the_client_script_changes_only_what_is_typed_and_removes(fake_cf):
     fake_cf.log.unlink()
     out = _script(fake_cf, "--remove", "lutron")
     assert out.returncode == 0 and "Removed LUTRON" in out.stdout
-    assert len(fake_cf.log.read_text().splitlines()) == 6  # five unset-env and a restart
+    assert len(fake_cf.log.read_text().splitlines()) == 8  # seven unset-env (list, team, access file too) and a restart
     for bad in ("lut ron\n", "x\n", "lutron\nBad Zone\n\n\n\n\n"):
         assert _script(fake_cf, answers=bad).returncode != 0
+
+
+def test_the_client_script_points_a_client_at_its_pms_access_file(fake_cf):
+    out = _script(fake_cf, answers="lutron\n\n\n\n\n\nlutron/CALM Access.xlsx\n")
+    assert out.returncode == 0, out.stderr
+    assert fake_cf.log.read_text().splitlines() == [
+        "set-env syntax-calm-mcp CALM_TENANT_LUTRON_ACCESS_FILE lutron/CALM Access.xlsx",
+        "restart syntax-calm-mcp --strategy rolling"]
+    for bad in ("lutron/access.docx", "lutron/a:b.xlsx"):
+        fake_cf.log.unlink(missing_ok=True)
+        assert _script(fake_cf, answers=f"lutron\n\n\n\n\n\n{bad}\n").returncode != 0
+        assert not fake_cf.log.exists()  # refused before anything was set
 
 
 def _call(middleware, name, args, fails=False):
