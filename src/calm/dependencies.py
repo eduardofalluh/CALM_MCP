@@ -48,7 +48,7 @@ import os
 
 from fastmcp import Context
 
-from . import person_signin, tenants
+from . import entra_groups, person_signin, tenants
 from .config import TenantNotConfiguredError, build_auth_url, build_base_url, get_auth_url, get_base_url
 from .models import CALMHeaders
 from .oauth import issuer_for, public_mcp_url
@@ -191,6 +191,15 @@ def _tenant_headers(ctx: Context, name: str) -> CALMHeaders:
     entry = tenants.find(name, choices)
     if entry is None:
         exists = person is not None and tenants.find(name, everyone)
+        if exists and exists.groups and not entra_groups.ready():
+            raise ValueError(
+                f'The SAP Cloud ALM "{exists.name}" lets its project team in, but the server can\'t check '
+                "teams yet: ask the MCP's administrator to set up its Microsoft Graph app (CALM_GRAPH_*).")
+        if exists and exists.groups:
+            raise ValueError(
+                f'You are not on the list of people who may use the SAP Cloud ALM "{exists.name}", nor in its '
+                "project team. Ask the project's PM to add you to the project's Team (access follows within "
+                f"5 minutes), or the MCP's administrator (CALM_TENANT_{exists.name.upper()}_ALLOWED_USERS).")
         if exists:
             raise ValueError(
                 f'You are not on the list of people who may use the SAP Cloud ALM "{exists.name}". '

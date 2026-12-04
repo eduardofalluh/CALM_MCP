@@ -10,6 +10,8 @@ from env vars / secrets, never in code:
     CALM_TENANT_<NAME>_ALLOWED_USERS   emails and / or @domains allowed to use it, or
                                        "signin": each person signs in with the client's own
                                        SAP login and it decides (person_signin.py), no list
+    CALM_TENANT_<NAME>_ALLOWED_GROUPS  Microsoft Entra group IDs (the project's Team): their members
+                                       may use it too, checked with Microsoft Graph (entra_groups.py)
     (optional CALM_TENANT_<NAME>_BASE_URL / _AUTH_URL, as CALM_BASE_URL / CALM_AUTH_URL)
 
 or added by an admin from a chat (tenant_store.py, tools/admin.py); a name set on the
@@ -35,7 +37,7 @@ from dataclasses import dataclass
 import jwt
 import requests
 
-from . import http_retry, tenant_store
+from . import entra_groups, http_retry, tenant_store
 from .config import TenantNotConfiguredError, build_auth_url, build_base_url, get_auth_url
 
 log = logging.getLogger("calm-mcp.tenants")
@@ -56,6 +58,7 @@ class Tenant:
     client_secret: str
     allowed: tuple[str, ...]
     missing: tuple[str, ...]  # env vars still to set before it can be used
+    groups: tuple[str, ...] = ()  # Microsoft Entra groups (project teams) whose members may use it
 
     @property
     def signin(self) -> bool:
@@ -68,14 +71,14 @@ def norm(name: str) -> str:
 
 
 def _tenant(name: str, zone: str, region: str, client_id: str, secret: str, allowed, base: str, auth: str,
-            label: str) -> Tenant:
+            label: str, groups: tuple[str, ...] = ()) -> Tenant:
     # Never fill a missing region from the default tenant's: that would open another customer's CALM.
     base = base or (build_base_url(zone, region) if region else "")
     auth = auth or (build_auth_url(zone, region) if region else "")
     need = (("REGION_ZONE", base and auth), ("CLIENT_ID", client_id), ("CLIENT_SECRET", secret))
     return Tenant(name=name, identity_zone=zone, base_url=base, auth_url=auth, client_id=client_id,
                   client_secret=secret, allowed=tuple(str(a).lower() for a in allowed if a),
-                  missing=tuple(label + k for k, v in need if not v))
+                  missing=tuple(label + k for k, v in need if not v), groups=groups)
 
 
 def configured() -> dict[str, Tenant]:
@@ -92,7 +95,8 @@ def configured() -> dict[str, Tenant]:
 
         out[m.group(1).lower()] = _tenant(
             m.group(1).lower(), zone.strip(), get("REGION_ZONE"), get("CLIENT_ID"), get("CLIENT_SECRET"),
-            re.split(r"[\s,;]+", get("ALLOWED_USERS")), get("BASE_URL"), get("AUTH_URL"), prefix)
+            re.split(r"[\s,;]+", get("ALLOWED_USERS")), get("BASE_URL"), get("AUTH_URL"), prefix,
+            entra_groups.parse(get("ALLOWED_GROUPS")))
     for name, c in tenant_store.stored_tenants().items():
         if name not in out:
             out[name] = _tenant(name, c["identity_zone"], c["region_zone"], c["client_id"], c["client_secret"],
@@ -130,10 +134,12 @@ def _on_list(email: str, entries) -> bool:
 
 
 def allows(tenant: Tenant, claims: dict) -> bool:
-    """Whether the verified person may use the tenant: on its list (an email, or their @domain), or
-    anyone for a "signin" tenant, whose own SAP login then decides."""
+    """Whether the verified person may use the tenant: on its list (an email, or their @domain), in one
+    of its project teams (ALLOWED_GROUPS, entra_groups.py), or anyone for a "signin" tenant, whose own
+    SAP login then decides."""
     email = person_email(claims)
-    return bool(email) and (tenant.signin or _on_list(email, tenant.allowed))
+    return bool(email) and (tenant.signin or _on_list(email, tenant.allowed)
+                            or entra_groups.is_member(email, tenant.groups))
 
 
 def connector_users() -> tuple[str, ...]:

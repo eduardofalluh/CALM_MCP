@@ -121,6 +121,48 @@ def test_not_on_the_list_is_refused(setup):
     assert setup.opened == []
 
 
+TEAM = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.fixture
+def team(setup, monkeypatch):
+    """acme also lets in its project team (a Microsoft Entra group): carol is in it, dan isn't."""
+    from src.calm import entra_groups
+    monkeypatch.setenv("CALM_TENANT_ACME_ALLOWED_GROUPS", TEAM)
+    for k in ("CALM_GRAPH_TENANT_ID", "CALM_GRAPH_CLIENT_ID", "CALM_GRAPH_CLIENT_SECRET"):
+        monkeypatch.setenv(k, "test-value")
+    monkeypatch.setattr(entra_groups, "_answers", {})
+    asked = []
+
+    def member_of(email, groups):
+        asked.append(email)
+        return {TEAM} if email == "carol@example.com" and TEAM in groups else set()
+    monkeypatch.setattr(entra_groups, "_member_of", member_of)
+    return SimpleNamespace(setup=setup, asked=asked)
+
+
+def test_the_project_team_gets_the_client_without_a_list(team):
+    carol = _http({"Authorization": f"Bearer {_token('carol@example.com')}"})
+    h = get_calm_headers(carol, "acme")
+    assert h.token == "acme-id-token" and h.user_email == "carol@example.com"
+    assert tenant_names(carol) == ["acme"]
+    dan = _http({"Authorization": f"Bearer {_token('dan@example.com')}"})
+    with pytest.raises(ValueError, match="nor in its project team. Ask the project's PM"):
+        get_calm_headers(dan, "acme")
+    get_calm_headers(_http({"Authorization": f"Bearer {_token('jane.doe@example.com')}"}), "acme")
+    assert team.asked == ["carol@example.com", "dan@example.com"]  # on the list: Microsoft never asked
+    get_calm_headers(LOCAL, "acme")  # a local MCP is the user's own: no check
+    assert team.asked == ["carol@example.com", "dan@example.com"]
+
+
+def test_a_team_without_the_servers_graph_app_lets_nobody_in_and_says_why(team, monkeypatch):
+    monkeypatch.delenv("CALM_GRAPH_CLIENT_SECRET")
+    carol = _http({"Authorization": f"Bearer {_token('carol@example.com')}"})
+    with pytest.raises(ValueError, match="can't check teams yet.*CALM_GRAPH_"):
+        get_calm_headers(carol, "acme")
+    assert team.asked == [] and team.setup.opened == []
+
+
 def test_signed_in_to_that_very_tenant_uses_the_persons_token(setup):
     own = _token("jane.doe@example.com", auth=ACME_AUTH)
     h = get_calm_headers(_http({"Authorization": f"Bearer {own}"}), "acme")

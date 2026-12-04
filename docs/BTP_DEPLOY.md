@@ -53,7 +53,9 @@ The design follows the SuccessFactors Intelligence Platform (SIP) connector, whi
    ```
 
    - **Our own CALM:** name `syntax`, zone `illumiti-corp-cloudalm`, region `eu10`, the internal CALM API key, and `@syntax.com` or named people. It is what "default" means.
-   - **Each client:** a short name (`lutron`), the zone, region and key from that client's CALM API service key, and who may use it: the people allowed, or `signin` (next point).
+   - **Each client:** a short name (`lutron`), the zone, region and key from that client's CALM API service key, and who may use it: the people allowed (`CALM_TENANT_<NAME>_ALLOWED_USERS`), its project team (next point), or both.
+   - **The project team instead of a list:** set `CALM_TENANT_<NAME>_ALLOWED_GROUPS` to the object ID of the project's Team / Microsoft 365 group (the one behind its SharePoint; in Teams: the team's ⋯ → Get link to team, the `groupId=` part), several separated by commas. Its members, nested groups included, may use that client, so the PM manages access by managing the team: someone added or removed gets or loses access within 5 minutes. Done once for the whole server: IT registers an app in Microsoft Entra with the application permissions **User.ReadBasic.All** and **GroupMember.Read.All** (admin consent) and a client secret, and you set `CALM_GRAPH_TENANT_ID`, `CALM_GRAPH_CLIENT_ID` and `CALM_GRAPH_CLIENT_SECRET` as app variables. Without them nobody gets in by team, and they're told why. A group with hidden membership also needs **Member.Read.Hidden**.
+   - **`signin` does not work with SAP's Cloud ALM API service** (tested 2026-12-04 on our own instance: it keeps `credential-types` but drops the `redirect-uris` and `grant-types` below, so SAP answers "redirect_uri does not match the configuration"). Use a list or the project team. Kept for reference:
    - **`signin` instead of a list:** each person signs in with the client's own SAP login the first time they open it in a chat (Claude shows a link), and the client's SAP decides who gets in. No list to keep, and CALM records the person instead of "API". The client's BTP admin does this once on their CALM API service instance:
      - adds `https://<route>/signin/callback` to its OAuth redirect URIs;
      - allows the `authorization_code` and `refresh_token` grants;
@@ -84,6 +86,7 @@ The design follows the SuccessFactors Intelligence Platform (SIP) connector, whi
 | Task | How |
 |---|---|
 | Add a client, change who may use it (or `signin`), set a new key | `scripts/btp_set_client.sh` |
+| Let a project team use a client | App variable `CALM_TENANT_<NAME>_ALLOWED_GROUPS` = the team's group ID, then restart. From then on the PM adds and removes people in the team. |
 | Remove a client | `scripts/btp_set_client.sh --remove lutron` |
 | Let someone use the connector at all | Add them to the role collection CALM MCP Claude, or their @domain to `CALM_CONNECTOR_USERS` |
 | See who used which client | `cf logs syntax-calm-mcp --recent \| grep AUDIT` |
