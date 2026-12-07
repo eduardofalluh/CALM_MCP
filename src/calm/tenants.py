@@ -13,7 +13,9 @@ from env vars / secrets, never in code:
     CALM_TENANT_<NAME>_ALLOWED_GROUPS  Microsoft Entra group IDs (the project's Team): their members
                                        may use it too, checked with Microsoft Graph (entra_groups.py)
     CALM_TENANT_<NAME>_ACCESS_FILE     path of the Excel file the client's PM keeps in the access site
-                                       (CALM_ACCESS_SITE): the people in it may use it too (access_files.py)
+                                       (CALM_ACCESS_SITE): the people in it may use it too (access_files.py);
+                                       without it, CALM_ACCESS_FILE: one file for every client, with a
+                                       Client column
     (optional CALM_TENANT_<NAME>_BASE_URL / _AUTH_URL, as CALM_BASE_URL / CALM_AUTH_URL)
 
 or added by an admin from a chat (tenant_store.py, tools/admin.py); a name set on the
@@ -99,7 +101,8 @@ def configured() -> dict[str, Tenant]:
         out[m.group(1).lower()] = _tenant(
             m.group(1).lower(), zone.strip(), get("REGION_ZONE"), get("CLIENT_ID"), get("CLIENT_SECRET"),
             re.split(r"[\s,;]+", get("ALLOWED_USERS")), get("BASE_URL"), get("AUTH_URL"), prefix,
-            entra_groups.parse(get("ALLOWED_GROUPS")), access_files.parse_path(get("ACCESS_FILE")))
+            entra_groups.parse(get("ALLOWED_GROUPS")),
+            access_files.parse_path(get("ACCESS_FILE") or os.getenv("CALM_ACCESS_FILE", "")))
     for name, c in tenant_store.stored_tenants().items():
         if name not in out:
             out[name] = _tenant(name, c["identity_zone"], c["region_zone"], c["client_id"], c["client_secret"],
@@ -142,7 +145,8 @@ def allows(tenant: Tenant, claims: dict) -> bool:
     entra_groups.py), or anyone for a "signin" tenant, whose own SAP login then decides."""
     email = person_email(claims)
     return bool(email) and (tenant.signin or _on_list(email, tenant.allowed)
-                            or access_files.is_listed(email, tenant.access_file)
+                            or access_files.is_listed(email, tenant.access_file,
+                                                      (tenant.name, tenant.identity_zone))
                             or entra_groups.is_member(email, tenant.groups))
 
 

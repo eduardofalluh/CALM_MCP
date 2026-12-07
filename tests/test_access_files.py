@@ -12,7 +12,7 @@ import pytest
 import requests
 
 from src.calm import access_files, entra_groups
-from src.calm.access_files import AccessFileError, read_emails
+from src.calm.access_files import AccessFileError, read_access
 
 M = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -82,8 +82,8 @@ def test_the_people_in_the_file_are_read_and_ended_access_left_out():
             ["gus@example.com", None, None, None, "next spring"],                # unreadable: left out
             [],
             ["mailto:hal@example.com"]]
-    assert read_emails(xlsx(("Access", rows)), today=TODAY) == {
-        "ann@example.com", "bob@example.com", "dee@example.com", "fay@example.com", "hal@example.com"}
+    assert read_access(xlsx(("Access", rows)), today=TODAY) == {"": {
+        "ann@example.com", "bob@example.com", "dee@example.com", "fay@example.com", "hal@example.com"}}
 
 
 def test_moved_columns_inline_text_cells_without_refs_and_a_notes_sheet_first():
@@ -92,19 +92,19 @@ def test_moved_columns_inline_text_cells_without_refs_and_a_notes_sheet_first():
         # without cell refs every cell must be written, so the empty Until is "" here
         access = ("Access", [["Until", "Notes", "E-mail"], ["", "x", "ann@example.com"],
                              [PAST, "", "bob@example.com"]])
-        assert read_emails(xlsx(notes, access, **options), today=TODAY) == {"ann@example.com"}
+        assert read_access(xlsx(notes, access, **options), today=TODAY) == {"": {"ann@example.com"}}
 
 
 def test_the_1904_date_system():
     rows = [["Email", "Until"], ["ann@example.com", FUTURE - 1462], ["bob@example.com", PAST - 1462]]
-    assert read_emails(xlsx(("Access", rows), date1904=True), today=TODAY) == {"ann@example.com"}
+    assert read_access(xlsx(("Access", rows), date1904=True), today=TODAY) == {"": {"ann@example.com"}}
 
 
 def test_what_is_not_a_usable_workbook_is_refused():
     with pytest.raises(AccessFileError, match="not an .xlsx workbook"):
-        read_emails(b"Email\nann@example.com\n")
+        read_access(b"Email\nann@example.com\n")
     with pytest.raises(AccessFileError, match='no "Email" column'):
-        read_emails(xlsx(("Access", [["Name"], ["Ann"]])))
+        read_access(xlsx(("Access", [["Name"], ["Ann"]])))
     raw = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(xlsx(("Access", [HEADER])))) as src, zipfile.ZipFile(raw, "w") as dst:
         for item in src.namelist():
@@ -113,9 +113,26 @@ def test_what_is_not_a_usable_workbook_is_refused():
                 data = b'<!DOCTYPE x [<!ENTITY a "aaaa">]>' + data
             dst.writestr(item, data)
     with pytest.raises(AccessFileError, match="isn't plain XML"):
-        read_emails(raw.getvalue())
+        read_access(raw.getvalue())
     with pytest.raises(AccessFileError, match="larger than"):
-        read_emails(b"x" * (access_files.MAX_BYTES + 1))
+        read_access(b"x" * (access_files.MAX_BYTES + 1))
+
+
+def test_one_file_for_every_client_keeps_each_clients_rows_apart():
+    rows = [["Client", "Email", "Until"],
+            ["Lutron", "ann@example.com", None],
+            ["Bauer AFS", "Ann@example.com", PAST],          # ended for Bauer AFS only
+            ["bauer_afs", "bob@example.com", None],
+            ["", "cy@example.com", None],                    # no client: left out
+            ["nhl-cloudalm", "dee@example.com", None]]       # a client named by its identity zone
+    people = read_access(xlsx(("Access", rows)), today=TODAY)
+    assert people == {"lutron": {"ann@example.com"}, "bauer_afs": {"bob@example.com"},
+                      "nhl_cloudalm": {"dee@example.com"}}
+    assert access_files._in(people, "ann@example.com", ("lutron", "lutron-cloudalm"))
+    assert not access_files._in(people, "ann@example.com", ("bauer_afs", ""))
+    assert access_files._in(people, "dee@example.com", ("nhl", "nhl-cloudalm"))
+    assert not access_files._in(people, "bob@example.com", ())
+    assert read_access(xlsx(("Access", [["Client", "Email"]]))) == {}  # nobody yet, for any client
 
 
 def test_the_files_path_must_stay_inside_the_access_site():
@@ -211,6 +228,15 @@ def test_a_file_that_cant_be_read_lets_nobody_in_and_says_why(sharepoint):
     assert "was not found" in access_files.problem("centerra/CALM Access.xlsx")
     sharepoint["files"][PATH] = xlsx(("Access", [HEADER, ["ann@example.com"]]))
     assert access_files.is_listed("ann@example.com", PATH) is True and access_files.problem(PATH) == ""
+
+
+def test_one_shared_file_is_read_once_for_every_client(sharepoint):
+    sharepoint["files"]["CALM Access.xlsx"] = xlsx(("Access", [["Client", "Email"], ["lutron", "ann@example.com"],
+                                                               ["Bauer AFS", "bob@example.com"]]))
+    assert access_files.is_listed("ann@example.com", "CALM Access.xlsx", ("lutron", "lutron-cloudalm")) is True
+    assert access_files.is_listed("ann@example.com", "CALM Access.xlsx", ("bauer_afs", "bauer-cloudalm")) is False
+    assert access_files.is_listed("bob@example.com", "CALM Access.xlsx", ("bauer_afs", "bauer-cloudalm")) is True
+    assert len(sharepoint["downloads"]) == 1
 
 
 def test_nothing_is_asked_without_the_graph_app_or_the_site(sharepoint, monkeypatch):

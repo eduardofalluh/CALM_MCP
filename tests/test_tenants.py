@@ -179,8 +179,8 @@ def access(setup, monkeypatch):
         read.append(path)
         if state.error:
             raise access_files.AccessFileError(state.error)
-        return frozenset({"erin@example.com"})
-    state = SimpleNamespace(setup=setup, read=read, error="")
+        return state.people
+    state = SimpleNamespace(setup=setup, read=read, error="", people={"": frozenset({"erin@example.com"})})
     monkeypatch.setattr(access_files, "_load", load)
     return state
 
@@ -209,6 +209,18 @@ def test_an_access_file_the_server_cant_read_lets_nobody_in_and_says_why(access,
     with pytest.raises(ValueError, match="can't read that file yet.*CALM_ACCESS_SITE"):
         get_calm_headers(erin, "acme")
     assert access.setup.opened == []
+
+
+def test_one_access_file_for_every_client_lets_each_person_into_their_clients_only(access, monkeypatch):
+    monkeypatch.delenv("CALM_TENANT_ACME_ACCESS_FILE")
+    monkeypatch.setenv("CALM_ACCESS_FILE", "CALM Access.xlsx")  # one file, a Client column
+    access.people = {"acme": frozenset({"erin@example.com"}), "beta_cloudalm": frozenset({"frank@example.com"})}
+    erin = _http({"Authorization": f"Bearer {_token('erin@example.com')}"})
+    frank = _http({"Authorization": f"Bearer {_token('frank@example.com')}"})
+    assert tenant_names(erin) == ["acme"] and tenant_names(frank) == ["beta"]  # beta named by its identity zone
+    with pytest.raises(ValueError, match='nor in its access file'):
+        get_calm_headers(erin, "beta")
+    assert access.read == ["CALM Access.xlsx"]  # read once for every client
 
 
 def test_an_access_file_and_a_project_team_together(access, monkeypatch):

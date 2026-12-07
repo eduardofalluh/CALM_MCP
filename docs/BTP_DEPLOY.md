@@ -97,7 +97,9 @@ Each client's CALM can be opened by the people its PM lists in an Excel file. Th
    ```
 4. **App variables**, then restart: `CALM_GRAPH_TENANT_ID` (the directory / tenant ID), `CALM_GRAPH_CLIENT_ID`, `CALM_GRAPH_CLIENT_SECRET` and `CALM_ACCESS_SITE` = the site's address, e.g. `https://<company>.sharepoint.com/sites/SAPCloudALMAccess`.
 
-**Per client**
+**One file for every client (what we use):** put one `CALM Access.xlsx` in the site's Documents library with a **Client** column, set `CALM_ACCESS_FILE` = `CALM Access.xlsx`, and share the file with the PMs (Can edit). A row counts only for the client it names: its tenant name on the server (`lutron`, or "Bauer AFS" for `bauer_afs`) or its identity zone. Nothing to set per client beyond its CALM key; a client's own `CALM_TENANT_<NAME>_ACCESS_FILE` still wins. Every PM can edit every client's rows; the file's version history shows who changed what.
+
+**Or one file per client**
 1. In the site's Documents library, make a folder named after the client (`lutron`) and put the template in it as `CALM Access.xlsx`.
 2. Share **the file, not the folder**, with the project's PM: Can edit. A PM can't move a file out of its folder, so it can't be made to stand for another client's; a renamed file is simply not found, and nobody gets in by it.
 3. Set `CALM_TENANT_LUTRON_ACCESS_FILE` = `lutron/CALM Access.xlsx` (with the client's key, `scripts/btp_set_client.sh`) and restart.

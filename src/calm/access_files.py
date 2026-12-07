@@ -8,6 +8,10 @@ project's PM, who keeps one row per person:
 
     Email | Name | Added by | Added on | Until
 
+or one workbook for every client, ``CALM_ACCESS_FILE``, with a Client column: a row then counts
+only for the client it names (its tenant name, e.g. "lutron" or "Bauer AFS", or its identity zone),
+and every PM who can edit the file can edit every client's rows.
+
 Only Email and Until are read: Until left empty means no end date, a past date means no
 access. A verified person whose email is in the file may use that client's CALM, as if they
 were on its ALLOWED_USERS list. A PM can edit their file but can't move it out of its folder,
@@ -51,8 +55,10 @@ _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _EMAIL_HEADERS = {"email", "e-mail", "email address", "e-mail address"}
 _UNTIL_HEADERS = {"until", "access until", "valid until"}
+_CLIENT_HEADERS = {"client", "tenant"}
+_NOT_NAME = re.compile(r"[^a-z0-9]+")
 
-_lists: dict[tuple[str, str], tuple[float, frozenset[str]]] = {}
+_lists: dict[tuple[str, str], tuple[float, dict[str, frozenset[str]]]] = {}
 _problems: dict[tuple[str, str], tuple[float, str]] = {}
 _site_ids: dict[str, str] = {}
 
@@ -109,7 +115,7 @@ def _site_id() -> str:
     return _site_ids[key]
 
 
-def _load(path: str) -> frozenset[str]:
+def _load(path: str) -> dict[str, frozenset[str]]:
     site = quote(_site_id(), safe=",")
     resp = entra_groups.graph("GET", f"/sites/{site}/drive/root:/{quote(path)}")
     _raise_for(resp, f'the file "{path}"')
@@ -122,11 +128,23 @@ def _load(path: str) -> frozenset[str]:
     # A short-lived pre-authenticated link: no Graph token is sent to it.
     data = http_retry.send(lambda t: requests.get(url, timeout=t), "GET", url, repeatable=True, timeout=15)
     _raise_for(data, f'the file "{path}"')
-    return read_emails(data.content, f'"{path}"')
+    return read_access(data.content, f'"{path}"')
 
 
-def is_listed(email: str, path: str) -> bool:
-    """Whether the verified person is in the access file at ``path``. Fails closed."""
+def client_name(value: str) -> str:
+    """A client as tenants are named (tenants.norm): "Bauer AFS" → "bauer_afs"."""
+    return _NOT_NAME.sub("_", str(value).strip().lower()).strip("_")
+
+
+def _in(people: dict[str, frozenset[str]], email: str, names) -> bool:
+    if "" in people:  # a file without a Client column: everyone in it
+        return email in people[""]
+    return any(email in people.get(client_name(n), ()) for n in names if n)
+
+
+def is_listed(email: str, path: str, names=()) -> bool:
+    """Whether the verified person is in the access file at ``path``, on a row for the client called one of
+    ``names`` when the file has a Client column. Fails closed."""
     email = (email or "").strip().lower()
     if not path or not entra_groups.EMAIL.match(email):
         return False
@@ -138,7 +156,7 @@ def is_listed(email: str, path: str) -> bool:
     now = time.monotonic()
     hit = _lists.get(key)
     if hit and hit[0] > now:
-        return email in hit[1]
+        return _in(hit[1], email, names)
     failed = _problems.get(key)
     if failed and failed[0] > now:
         return False
@@ -152,7 +170,7 @@ def is_listed(email: str, path: str) -> bool:
         return False
     _problems.pop(key, None)
     _lists[key] = (now + TTL, people)
-    return email in people
+    return _in(people, email, names)
 
 
 def problem(path: str) -> str:
@@ -163,8 +181,9 @@ def problem(path: str) -> str:
 
 # --- reading the workbook (an .xlsx is a zip of XML parts) ---
 
-def read_emails(data: bytes, label: str = "the file", today: date | None = None) -> frozenset[str]:
-    """The emails in the first sheet with an Email column, leaving out rows whose Until has passed."""
+def read_access(data: bytes, label: str = "the file", today: date | None = None) -> dict[str, frozenset[str]]:
+    """The emails in the first sheet with an Email column, by client (``""`` when it has no Client column),
+    leaving out rows whose Until has passed."""
     today = today or datetime.now(timezone.utc).date()
     if len(data) > MAX_BYTES:
         raise AccessFileError(f"{label} is larger than {MAX_BYTES // 1_000_000} MB")
@@ -242,7 +261,7 @@ def _heading(value: str) -> str:
     return " ".join(str(value).split()).lower().rstrip(":")
 
 
-def _people(rows, date1904: bool, today: date, label: str) -> frozenset[str] | None:
+def _people(rows, date1904: bool, today: date, label: str) -> dict[str, frozenset[str]] | None:
     """The people in a sheet, or None when it has no Email header in its first rows."""
     start = next((i for i, (_, cells) in enumerate(rows[:HEADER_ROWS])
                   if any(_heading(v) in _EMAIL_HEADERS for v in cells.values())), None)
@@ -251,10 +270,16 @@ def _people(rows, date1904: bool, today: date, label: str) -> frozenset[str] | N
     headings = {col: _heading(v) for col, v in rows[start][1].items()}
     email_col = next(col for col, h in headings.items() if h in _EMAIL_HEADERS)
     until_col = next((col for col, h in headings.items() if h in _UNTIL_HEADERS), None)
-    people, skipped = set(), []
+    client_col = next((col for col, h in headings.items() if h in _CLIENT_HEADERS), None)
+    people: dict[str, set[str]] = {"": set()} if client_col is None else {}  # "": the file is for one client
+    skipped = []
     for number, cells in rows[start + 1:]:
         email = cells.get(email_col, "").strip().lower().removeprefix("mailto:")
         if not email:
+            continue
+        client = client_name(cells.get(client_col, "")) if client_col is not None else ""
+        if client_col is not None and not client:
+            skipped.append(f"row {number}: no Client")
             continue
         if not entra_groups.EMAIL.match(email):
             skipped.append(f"row {number}: not an email address")
@@ -264,11 +289,11 @@ def _people(rows, date1904: bool, today: date, label: str) -> frozenset[str] | N
             skipped.append(f"row {number}: Until is not a date")
             continue
         if until is None or until >= today:
-            people.add(email)
+            people.setdefault(client, set()).add(email)
     if skipped:
         log.warning("Access file %s: %d row(s) not used (%s)", label, len(skipped), "; ".join(skipped[:10]))
-    log.info("Access file %s: %d people", label, len(people))
-    return frozenset(people)
+    log.info("Access file %s: %d rows in use, %d client(s)", label, sum(map(len, people.values())), len(people))
+    return {client: frozenset(emails) for client, emails in people.items()}
 
 
 def _date(value: str, date1904: bool) -> date | None | Literal[False]:
