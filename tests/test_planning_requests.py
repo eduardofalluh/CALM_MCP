@@ -177,6 +177,16 @@ def test_every_change_records_the_person_and_the_approver(calm):
     assert out["Change Note"] == text
 
 
+def test_the_note_names_fields_as_people_know_them(calm):
+    with patch("src.calm.client.update_task", return_value={"ID": TID}), \
+            patch("src.calm.client._get", return_value={"id": TID}), \
+            patch("src.calm.client.create_task_comment", return_value={}) as note:
+        calm(Ctx(), resource="tasks", operation="update", resource_id=TID,
+             data={"priority": "High"}, user_email="jane.doe@syntax.com")
+    text = note.call_args.kwargs["text"]
+    assert text.endswith("fields: priority"), text
+
+
 def test_no_note_without_a_known_person_or_when_switched_off(calm, monkeypatch):
     with patch("src.calm.client.update_task", return_value={"ID": TID}), \
             patch("src.calm.client._get", return_value={"id": TID}), \

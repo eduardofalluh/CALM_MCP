@@ -612,6 +612,8 @@ def _change_note(verb: str, kwargs: dict, who: str, approver: Any) -> str:
     """The comment that records who made a change through the agent (and who approved it)."""
     fields = [k for k, v in kwargs.items() if v is not None and k not in _NOT_FIELDS and k != "extra_fields"]
     fields += list((kwargs.get("extra_fields") or {}).keys())
+    # Live 2026-12-14: a priority change read "priority_id"; people know the field, not the key.
+    fields = list(dict.fromkeys(f.removesuffix("_id") for f in fields))
     line = f"{verb} via AI agent by {_person_name(who)}"
     if approver not in (None, ""):
         line += f", approved by {approver}"
