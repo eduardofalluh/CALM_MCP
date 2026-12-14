@@ -1163,6 +1163,7 @@ def register(mcp: FastMCP) -> None:
             "team_roles",
             "feature_status",
             "feature_priorities",
+            "deliverables",
             "documents",
             "automated_test_cases",
         ],
@@ -1301,6 +1302,10 @@ def register(mcp: FastMCP) -> None:
           - "create a user story / task under requirement X"
                 → operation="create" with data.parent_id=<X> — it is linked under
                 X the way CALM does it (a sub-task gets X as its parent task)
+          - "progress per deliverable", "roll up tasks by deliverable"
+                → resource="tasks", operation="list", project_id=X,
+                data={"summarize_by": ["Deliverable", "Status"]}
+                (the project's deliverables themselves: resource="deliverables")
           - "who is staffed / roles on a team"  → resource="team_roles",
                 resource_id=<team_id from resource='teams'>
           - "feature status / priority value help" → resource="feature_status"
@@ -1505,7 +1510,7 @@ def register(mcp: FastMCP) -> None:
                     instead of listing every task), top (max rows; default 25
                     with search), summarize_by (one or more of
                     Timebox, Responsible Team, Type, Status, AssigneeName,
-                    Priority, Scope, Workstream, Assigned Role), fields (only
+                    Priority, Scope, Workstream, Assigned Role, Deliverable), fields (only
                     return these row fields, e.g. ["Title", "Status", "Priority"]
                     — use it whenever you need rows, to keep the result small)}.
                     Rows carry: ID, Display ID, External ID (FRICEF), Title, Type,
@@ -1517,7 +1522,9 @@ def register(mcp: FastMCP) -> None:
                     list a task under several), Assigned Role, Created, Last
                     Changed, Sub-status, Timebox Type (Sprint / Phase / Milestone),
                     Phase (a sprint's phase is the phase whose dates contain it;
-                    empty when the phases have no dates), Story Points.
+                    empty when the phases have no dates), Story Points,
+                    Deliverable (+ID; the roadmap deliverable the task belongs
+                    to — empty on a task that has none).
                     With summarize_by the result is {Grouped By, Groups: [{<fields>,
                     Tasks, Effort, Tasks Without Effort}], Total Tasks, Total
                     Effort, Tasks Without Effort, Note} plus "Warning" (names that
@@ -1557,6 +1564,9 @@ def register(mcp: FastMCP) -> None:
                     and workstream, the data is yesterday's snapshot, and not every
                     task is in it. For task counts use tasks list (summarize_by and
                     its filters — live, every task once); here, count distinct taskID.
+                - deliverables: list, or get by name / ID; needs project_id.
+                    Rows: ID, Name, Phase (+ID), Custom, Deactivated. For
+                    progress, count tasks with summarize_by "Deliverable".
                 - team_roles: list only. resource_id = team_id (from resource=
                     'teams'). Returns each role with Member Count + Members.
                 - feature_status / feature_priorities: list only, no data —
@@ -3301,6 +3311,19 @@ def register(mcp: FastMCP) -> None:
                 return _pick_one("feature_priorities", rows, resource_id) if operation == "get" and resource_id else rows
             else:
                 raise ValueError(f"Operation '{operation}' not supported for feature_priorities (use list)")
+
+        elif resource == "deliverables":
+            if operation not in ("list", "get"):
+                raise ValueError(f"Operation '{operation}' not supported for deliverables (use list or get)")
+            if not project_id:
+                raise ValueError("project_id is required for deliverables")
+            found = client.get_deliverables(project_id, h.token, h.base_url)
+            phases = (client._id_name_map(lambda: client.get_timeboxes(project_id, h.token, h.base_url), "phase")
+                      if any(r.get("Phase ID") for r in found) else {})
+            rows = [{"ID": r["ID"], "Name": r["Name"], "Phase": phases.get(r["Phase ID"]),
+                     "Phase ID": r["Phase ID"], "Custom": r["Custom"], "Deactivated": r["Deactivated"]}
+                    for r in found]
+            return _pick_one("deliverables", rows, resource_id) if operation == "get" and resource_id else rows
 
         else:
             raise ValueError(f"Unknown resource type: {resource}")

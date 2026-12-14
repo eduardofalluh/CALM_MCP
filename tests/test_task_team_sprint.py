@@ -41,7 +41,7 @@ def _raw(**over):
 # --------------------------------------------------------------------------- #
 
 LATER_KEYS = ["Priority", "Scope ID", "Scope", "Workstream", "Assigned Role", "Created", "Last Changed", "Sub-status",
-              "Workstream ID", "Timebox Type", "Phase", "Story Points"]
+              "Workstream ID", "Timebox Type", "Phase", "Story Points", "Deliverable ID", "Deliverable"]
 
 
 def test_existing_fields_unchanged_and_new_fields_appended():

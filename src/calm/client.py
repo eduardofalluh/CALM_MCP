@@ -769,12 +769,13 @@ def get_task(
 TASK_SUMMARY_FIELDS = (
     "Timebox", "Responsible Team", "Type", "Status", "AssigneeName",
     "Priority", "Scope", "Workstream", "Assigned Role", "Phase", "Timebox Type", "Sub-status",
+    "Deliverable",
 )
 
 # Named fields whose ID is also on the row: a name missing while the ID is set
 # means the name lookup failed, which is not the same as "not assigned".
 _NAME_ID = {"Timebox": "Timebox ID", "Responsible Team": "Responsible Team ID", "Scope": "Scope ID",
-            "Workstream": "Workstream ID"}
+            "Workstream": "Workstream ID", "Deliverable": "Deliverable ID"}
 
 
 def _norm(value: Any) -> str:
@@ -2021,6 +2022,7 @@ def _format_task(
     workstream_names: dict | None = None,
     timebox_info: dict | None = None,
     scope_names: dict | None = None,
+    deliverable_names: dict | None = None,
 ) -> dict:
     """Format a single raw task the same way get_tasks() formats a list item.
 
@@ -2074,6 +2076,9 @@ def _format_task(
         "Timebox Type": (timebox_info or {}).get(item.get("timeboxId"), {}).get("type"),
         "Phase": (timebox_info or {}).get(item.get("timeboxId"), {}).get("phase"),
         "Story Points": item.get("storyPoints"),
+        # The roadmap deliverable the task belongs to (SAP sends only its ID).
+        "Deliverable ID": item.get("deliverableId"),
+        "Deliverable": (deliverable_names or {}).get(item.get("deliverableId")),
     }
 
 
@@ -2097,6 +2102,15 @@ def get_workstreams(project_id: str, token: str, base_url: str | None = None) ->
     """The project's workstreams: code -> name (e.g. WS002 -> "Project Management")."""
     items = _get(f"{_base_url(base_url)}/api/calm-tasks/v1/workstreams?projectId={project_id}", token) or []
     return [{"ID": i.get("id"), "Name": i.get("name"), "Custom": i.get("isCustom")} for i in items if isinstance(i, dict)]
+
+
+def get_deliverables(project_id: str, token: str, base_url: str | None = None) -> list[dict]:
+    """The project's deliverables (what its roadmap tasks roll up to). "Phase ID"
+    is the phase timebox; the long HTML description is left out."""
+    items = _get_all(f"{_base_url(base_url)}/api/calm-tasks/v1/deliverables?projectId={project_id}", token)
+    return [{"ID": i.get("id"), "Name": i.get("name"), "Phase ID": i.get("projectPhaseId"),
+             "Custom": i.get("isCustom"), "Deactivated": i.get("deactivated")}
+            for i in items if isinstance(i, dict)]
 
 
 def _phase_of(tb: dict, phases: list[dict]) -> Any:
@@ -2131,6 +2145,8 @@ def _task_context(items: list, project_id: str, token: str, base_url: str | None
                                          "phase": _phase_of(t, phases)} for t in tbs if t.get("ID")}
     if any(it.get("workstream") for it in items):
         out["workstream_names"] = _id_name_map(lambda: get_workstreams(project_id, token, base_url), "workstream")
+    if any(it.get("deliverableId") for it in items):
+        out["deliverable_names"] = _id_name_map(lambda: get_deliverables(project_id, token, base_url), "deliverable")
     if any(it.get("scopeId") and not it.get("scopeName") for it in items):  # SAP sometimes omits the name
         out["scope_names"] = _id_name_map(lambda: get_scopes(token, base_url), "scope")
     return out

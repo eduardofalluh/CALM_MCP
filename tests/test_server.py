@@ -257,6 +257,11 @@ def _fake_get(url, *a, **kw):
         name = url.split("%%24", 1)[1].split("=", 1)[0]
         return _FakeResp(json.dumps({"message": f'Query parameter "${name}" is not supported yet.'}),
                          status_code=400)
+    if "calm-tasks/v1/deliverables" in url:
+        return _FakeResp(json.dumps([
+            {"id": "DEL1", "projectId": "P001", "name": "Project Setup", "description": "<p>x</p>",
+             "projectPhaseId": "TB1", "isCustom": False, "deactivated": False},
+        ]))
     if "/tasks/" in url:
         # Single-task GET used to auto-detect type for status-by-label updates.
         return _FakeResp(json.dumps({"id": "T1", "type": "CALMTASK", "title": "old"}))
@@ -265,7 +270,7 @@ def _fake_get(url, *a, **kw):
             {"id": "R1", "displayId": "3-60729", "title": "Req A", "type": "CALMREQU", "status": "CIPREQUOPEN"},
             {"id": "K1", "title": "Task B", "type": "CALMTASK", "status": "CIPTKOPEN",
              "dueDate": "2020-01-31", "assigneeName": "Person Alpha", "assigneeId": "U1",
-             "responsibleTeamId": "TEAM1", "timeboxId": "TB1", "effort": 8.0},
+             "responsibleTeamId": "TEAM1", "timeboxId": "TB1", "effort": 8.0, "deliverableId": "DEL1"},
         ]))
 
     # --- Generic /projects/ single-entity (etag body field) ----------------
@@ -574,6 +579,17 @@ async def main() -> int:
 
             timeboxes = _list(await _call(session, "timeboxes", "list", project_id="P001"))
             check("timeboxes read returns a list", isinstance(timeboxes, list) and len(timeboxes) == 1)
+
+            deliverables = _list(await _call(session, "deliverables", "list", project_id="P001"))
+            check("deliverables read names each deliverable and its phase",
+                  isinstance(deliverables, list) and len(deliverables) == 1
+                  and deliverables[0].get("Name") == "Project Setup"
+                  and deliverables[0].get("Phase") == "Sprint 1", f"got {deliverables}")
+            per_deliverable = _payload(await _call(session, "tasks", "list", project_id="P001",
+                                                   data={"summarize_by": ["Deliverable"]}))
+            check("tasks are counted per deliverable, by its name",
+                  any(g.get("Deliverable") == "Project Setup" and g.get("Tasks") == 1
+                      for g in per_deliverable.get("Groups", [])), f"got {str(per_deliverable)[:300]}")
 
             tags = _list(await _call(session, "tags", "list", project_id="P001"))
             check("tags read returns a list of 2", isinstance(tags, list) and len(tags) == 2)
