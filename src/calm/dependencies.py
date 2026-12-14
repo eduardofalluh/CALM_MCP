@@ -153,6 +153,14 @@ class SignInNeeded(TenantChoiceNeeded):
         ValueError.__init__(self, f"{self.answer['message']} Sign-in link: {link}")
 
 
+def refuse_if_read_only(h: CALMHeaders) -> None:
+    """A person whose access-file rows say read may not change anything in that tenant."""
+    if getattr(h, "read_only", False):
+        raise PermissionError(
+            "You have read-only access to this SAP Cloud ALM (Access = read in its access file), so nothing "
+            "was changed. Ask the project's PM to change your Access in the access file if you need to write.")
+
+
 def tenant_names(ctx: Context) -> list[str]:
     """The tenants this caller may pick with ``tenant`` (every one on a local MCP)."""
     everyone = tenants.configured()
@@ -239,8 +247,10 @@ def _tenant_headers(ctx: Context, name: str) -> CALMHeaders:
              entry.name, "verified person" if person else "local", source, entry.base_url)
     email = (tenants.person_email(person) if person else None) or hdrs.get("x-user-email") \
         or os.getenv("CALM_USER_EMAIL")
+    # Opened with the tenant's key: the access file may limit this person to reading.
+    limited = person is not None and source.startswith("client_credentials") and tenants.read_only(entry, person)
     return CALMHeaders(token=token, base_url=entry.base_url, token_source=source, user_email=email,
-                       signed_in_user=signed_in_person(token))
+                       signed_in_user=signed_in_person(token), read_only=limited)
 
 
 def _connector_headers(ctx: Context, name: str, ask: bool) -> CALMHeaders:

@@ -3124,8 +3124,72 @@ def get_task_relations(token: str, task_id: str, base_url: str | None = None) ->
             "Related Display ID": (related or {}).get("displayId"),
             "Related Title": (related or {}).get("title"),
             "Related Type": TASK_TYPE_MAP.get((related or {}).get("type"), (related or {}).get("type")),
+            "Relation": RELATION_LABELS.get(str(rel.get("type"))),
         })
     return rows
+
+
+# A dependency between two tasks, seen from each side (checked live 2026-12-14: one
+# link shows as "2" on one task and "20" on the other). "2": the related task is
+# this task's predecessor; "20": its successor. The direction is SAP's own spec;
+# other codes (e.g. "0", a requirement's linked item) keep their raw code.
+RELATION_LABELS = {"2": "Predecessor", "20": "Successor"}
+RELATION_CODES = {"predecessor": "2", "successor": "20"}
+_LINK_WORKERS = 8
+
+
+def add_task_links(token: str, rows: list[dict], display_ids: dict, base_url: str | None = None) -> int:
+    """Put each row's dependencies on it: "Predecessors" / "Successors" (display IDs)
+    and "Other Relations" ([{Task, Type}]). One relations read per task, a few at a
+    time; ``display_ids`` maps a task UUID to its display ID (the whole project's).
+    A read that fails leaves "Relations Not Read" with the reason. Returns how many
+    failed."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    base = _base_url(base_url)
+
+    def read(task_id: str):
+        try:
+            with http_retry.best_effort():
+                return _get(f"{base}/api/calm-tasks/v1/tasks/{task_id}/relations", token) or []
+        except Exception as exc:  # noqa: BLE001 — reported on the row, never fails the list
+            return exc
+
+    ids = [r.get("ID") for r in rows]
+    with ThreadPoolExecutor(max_workers=_LINK_WORKERS) as pool:
+        found = list(pool.map(lambda i: contextvars.copy_context().run(read, i) if i else [], ids))
+    # Related tasks outside the rows read (another type, another filter): look up their display IDs.
+    unknown = sorted({rel.get("relationTaskId") for links in found if isinstance(links, list) for rel in links
+                      if isinstance(rel, dict) and rel.get("relationTaskId")
+                      and rel.get("relationTaskId") not in display_ids})[:_RELATED_READ_MAX * 4]
+    if unknown:
+        def name_of(task_id: str):
+            with http_retry.best_effort():
+                return (_read_task_back(f"{base}/api/calm-tasks/v1/tasks/{task_id}", token) or {}).get("displayId")
+        with ThreadPoolExecutor(max_workers=_LINK_WORKERS) as pool:
+            names = list(pool.map(lambda i: contextvars.copy_context().run(name_of, i), unknown))
+        display_ids = {**display_ids, **{i: n for i, n in zip(unknown, names) if n}}
+    failed = 0
+    for row, links in zip(rows, found):
+        if isinstance(links, Exception):
+            row["Relations Not Read"] = str(links)[:200]
+            failed += 1
+            continue
+        pred, succ, other = [], [], []
+        for rel in links:
+            if not isinstance(rel, dict):
+                continue
+            other_id = rel.get("relationTaskId")
+            name = display_ids.get(other_id) or other_id
+            kind = str(rel.get("type"))
+            if kind == "2":
+                pred.append(name)
+            elif kind == "20":
+                succ.append(name)
+            else:
+                other.append({"Task": name, "Type": kind})
+        row["Predecessors"], row["Successors"], row["Other Relations"] = pred, succ, other
+    return failed
 
 
 def create_task_relation(

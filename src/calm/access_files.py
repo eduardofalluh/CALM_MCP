@@ -56,6 +56,16 @@ _PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _EMAIL_HEADERS = {"email", "e-mail", "email address", "e-mail address"}
 _UNTIL_HEADERS = {"until", "access until", "valid until"}
 _CLIENT_HEADERS = {"client", "tenant"}
+# Optional Access column: these values make the row read-only; empty or anything else = full access.
+_ACCESS_HEADERS = {"access", "access level", "permission", "permissions", "rights"}
+_READ_VALUES = {"read", "read only", "read-only", "readonly", "view", "viewer", "view only"}
+
+
+class People(dict):
+    """{client: emails} of everyone in an access file, plus ``read_only``: {client: emails} whose
+    rows only allow reading (a person with any full-access row for that client is not in it)."""
+
+    read_only: dict = {}
 _NOT_NAME = re.compile(r"[^a-z0-9]+")
 
 _lists: dict[tuple[str, str], tuple[float, dict[str, frozenset[str]]]] = {}
@@ -148,18 +158,33 @@ def is_listed(email: str, path: str, names=()) -> bool:
     email = (email or "").strip().lower()
     if not path or not entra_groups.EMAIL.match(email):
         return False
+    people = _people_for(path)
+    return people is not None and _in(people, email, names)
+
+
+def is_read_only(email: str, path: str, names=()) -> bool:
+    """Whether the person's rows in the access file for that client only allow reading."""
+    email = (email or "").strip().lower()
+    people = _people_for(path) if path and entra_groups.EMAIL.match(email) else None
+    if people is None:
+        return False
+    return _in(getattr(people, "read_only", {}) or {}, email, names)
+
+
+def _people_for(path: str):
+    """The access file's people (cached for TTL), or None when it can't be read. Fails closed."""
     if not ready():
         log.warning("ACCESS_FILE is set but the server can't read access files (CALM_GRAPH_*, CALM_ACCESS_SITE): "
                     "nobody gets in by file")
-        return False
+        return None
     key = (os.getenv("CALM_ACCESS_SITE", "").strip(), path)
     now = time.monotonic()
     hit = _lists.get(key)
     if hit and hit[0] > now:
-        return _in(hit[1], email, names)
+        return hit[1]
     failed = _problems.get(key)
     if failed and failed[0] > now:
-        return False
+        return None
     try:
         with http_retry.best_effort():
             people = _load(path)
@@ -167,10 +192,10 @@ def is_listed(email: str, path: str, names=()) -> bool:
         reason = str(exc) if isinstance(exc, AccessFileError) else type(exc).__name__
         log.warning("Couldn't read the access file %s: %s", path, reason)
         _problems[key] = (now + RETRY_AFTER, reason)
-        return False
+        return None
     _problems.pop(key, None)
     _lists[key] = (now + TTL, people)
-    return _in(people, email, names)
+    return people
 
 
 def problem(path: str) -> str:
@@ -271,7 +296,10 @@ def _people(rows, date1904: bool, today: date, label: str) -> dict[str, frozense
     email_col = next(col for col, h in headings.items() if h in _EMAIL_HEADERS)
     until_col = next((col for col, h in headings.items() if h in _UNTIL_HEADERS), None)
     client_col = next((col for col, h in headings.items() if h in _CLIENT_HEADERS), None)
+    access_col = next((col for col, h in headings.items() if h in _ACCESS_HEADERS), None)
     people: dict[str, set[str]] = {"": set()} if client_col is None else {}  # "": the file is for one client
+    readers: dict[str, set[str]] = {}
+    writers: dict[str, set[str]] = {}
     skipped = []
     for number, cells in rows[start + 1:]:
         email = cells.get(email_col, "").strip().lower().removeprefix("mailto:")
@@ -290,10 +318,14 @@ def _people(rows, date1904: bool, today: date, label: str) -> dict[str, frozense
             continue
         if until is None or until >= today:
             people.setdefault(client, set()).add(email)
+            access = " ".join(cells.get(access_col, "").strip().lower().split()) if access_col is not None else ""
+            (readers if access in _READ_VALUES else writers).setdefault(client, set()).add(email)
     if skipped:
         log.warning("Access file %s: %d row(s) not used (%s)", label, len(skipped), "; ".join(skipped[:10]))
     log.info("Access file %s: %d rows in use, %d client(s)", label, sum(map(len, people.values())), len(people))
-    return {client: frozenset(emails) for client, emails in people.items()}
+    found = People({client: frozenset(emails) for client, emails in people.items()})
+    found.read_only = {c: frozenset(e - writers.get(c, set())) for c, e in readers.items() if e - writers.get(c, set())}
+    return found
 
 
 def _date(value: str, date1904: bool) -> date | None | Literal[False]:

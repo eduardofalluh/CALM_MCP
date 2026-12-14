@@ -274,7 +274,8 @@ def test_a_requirements_linked_items_can_be_read(calm):
          patch.object(client, "_get_with_meta", return_value=story):
         out = calm(Ctx(), resource="task_relations", operation="get", project_id=P_UUID, resource_id="3-61724")
     assert out == [{"Relation ID": "rel-1", "Relation Type": "0", "Related Task ID": "story-1",
-                    "Related Display ID": "3-61730", "Related Title": "User Story", "Related Type": "User Story"}]
+                    "Related Display ID": "3-61730", "Related Title": "User Story", "Related Type": "User Story",
+                    "Relation": None}]
 
 
 ANALYTICS = {"value": [

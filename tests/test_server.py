@@ -257,11 +257,17 @@ def _fake_get(url, *a, **kw):
         name = url.split("%%24", 1)[1].split("=", 1)[0]
         return _FakeResp(json.dumps({"message": f'Query parameter "${name}" is not supported yet.'}),
                          status_code=400)
+    if "/relations" in url and "calm-tasks/v1/tasks/" in url:
+        if "/tasks/K1/" in url:
+            return _FakeResp(json.dumps([{"id": "REL1", "type": "2", "relationTaskId": "R1"}]))
+        return _FakeResp(json.dumps([]))
     if "calm-tasks/v1/deliverables" in url:
         return _FakeResp(json.dumps([
             {"id": "DEL1", "projectId": "P001", "name": "Project Setup", "description": "<p>x</p>",
              "projectPhaseId": "TB1", "isCustom": False, "deactivated": False},
         ]))
+    if "calm-tasks/v1/tasks/R1" in url:
+        return _FakeResp(json.dumps({"id": "R1", "displayId": "3-60729", "title": "Req A", "type": "CALMREQU"}))
     if "/tasks/" in url:
         # Single-task GET used to auto-detect type for status-by-label updates.
         return _FakeResp(json.dumps({"id": "T1", "type": "CALMTASK", "title": "old"}))
@@ -587,6 +593,16 @@ async def main() -> int:
                   and deliverables[0].get("Phase") == "Sprint 1", f"got {deliverables}")
             per_deliverable = _payload(await _call(session, "tasks", "list", project_id="P001",
                                                    data={"summarize_by": ["Deliverable"]}))
+            linked = _payload(await _call(session, "tasks", "list", project_id="P001", task_type="Project Task",
+                                          data={"relations": True}))
+            check("relations=true puts each task's predecessors on its row",
+                  any(t.get("Predecessors") == ["3-60729"] for t in linked.get("Tasks", [])),
+                  f"got {str(linked)[:300]}")
+            recent = _payload(await _call(session, "tasks", "list", project_id="P001",
+                                          data={"changed_since": "2999-01-01"}))
+            check("changed_since keeps only tasks changed on or after the day",
+                  recent.get("Total Matching") == 0 and recent.get("Filters", {}).get("changed_since") == "2999-01-01",
+                  f"got {str(recent)[:300]}")
             check("tasks are counted per deliverable, by its name",
                   any(g.get("Deliverable") == "Project Setup" and g.get("Tasks") == 1
                       for g in per_deliverable.get("Groups", [])), f"got {str(per_deliverable)[:300]}")

@@ -150,6 +150,15 @@ def allows(tenant: Tenant, claims: dict) -> bool:
                             or entra_groups.is_member(email, tenant.groups))
 
 
+def read_only(tenant: Tenant, claims: dict) -> bool:
+    """Whether the person may only read the tenant: let in by its access file alone, on rows whose
+    Access says read. Anyone on its list or in its project team keeps full access."""
+    email = person_email(claims)
+    if not email or tenant.signin or _on_list(email, tenant.allowed) or entra_groups.is_member(email, tenant.groups):
+        return False
+    return access_files.is_read_only(email, tenant.access_file, (tenant.name, tenant.identity_zone))
+
+
 def connector_users() -> tuple[str, ...]:
     """CALM_CONNECTOR_USERS: emails and / or @domains (e.g. @syntax.com) who may use the Claude connector
     without being given its role collection one by one. Empty: only the role collection lets people in."""

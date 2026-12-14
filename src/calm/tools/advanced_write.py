@@ -20,7 +20,7 @@ from typing import Any
 from fastmcp import Context, FastMCP
 
 from src.calm import client
-from src.calm.dependencies import TenantChoiceNeeded, ensure_writes_enabled, get_calm_headers
+from src.calm.dependencies import TenantChoiceNeeded, ensure_writes_enabled, get_calm_headers, refuse_if_read_only
 from src.calm.tools.unified import LIST_ROW_LIMIT, _unanswerable_read
 
 # Query options that only shape or page an answer: leaving one out can't change
@@ -168,6 +168,7 @@ def register(mcp: FastMCP) -> None:
         if not path:
             raise ValueError("path is required")
         h = get_calm_headers(ctx, tenant, ask=True)
+        refuse_if_read_only(h)
         return client.api_write(
             token=h.token, method=method_up, path=path, body=body,
             if_match=if_match, base_url=h.base_url, user_email=h.user_email,
@@ -193,4 +194,5 @@ def register(mcp: FastMCP) -> None:
         if not path:
             raise ValueError("path is required")
         h = get_calm_headers(ctx, tenant, ask=True)
+        refuse_if_read_only(h)
         return client.api_delete(token=h.token, path=path, if_match=if_match, base_url=h.base_url, user_email=h.user_email)

@@ -13,6 +13,7 @@ All existing individual tools remain functional for backwards compatibility.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
@@ -22,7 +23,8 @@ from fastmcp import Context, FastMCP
 
 from src.calm import client, doc_content, http_retry, odata_service
 from src.calm.config import TenantNotConfiguredError
-from src.calm.dependencies import TenantChoiceNeeded, ensure_writes_enabled, get_calm_headers
+from src.calm.dependencies import (TenantChoiceNeeded, ensure_writes_enabled, get_calm_headers,
+                                   refuse_if_read_only)
 from src.calm.tools.user_resolver import resolve_assignee
 
 
@@ -70,17 +72,24 @@ def _is_not_authorized(exc: Exception) -> bool:
 # ignored filter silently returns the whole project (thousands of rows).
 _TASK_LIST_OPTIONS = ("tag", "timebox", "team", "search", "top", "fields", "summarize_by", "filter",
                       "assignee", "status", "priority", "overdue", "due_before", "due_after",
-                      "due_from", "due_to", "as_of", "skip", "include_obsolete", "done")
+                      "due_from", "due_to", "as_of", "skip", "include_obsolete", "done",
+                      "changed_since", "relations", "completed_on")
 _TASK_LIST_ALIASES = {"query": "search", "title": "search", "limit": "top", "sprint": "timebox",
                       "where": "filter", "filters": "filter", "responsible": "assignee",
                       "assigned_to": "assignee", "assignee_name": "assignee", "owner": "assignee",
                       "person": "assignee", "processor": "assignee", "is_overdue": "overdue",
                       "offset": "skip", "show_obsolete": "include_obsolete", "finished": "done",
-                      "completed": "done", "is_done": "done"}
+                      "completed": "done", "is_done": "done", "modified_since": "changed_since",
+                      "updated_since": "changed_since", "changed_after": "changed_since",
+                      "with_relations": "relations", "include_relations": "relations",
+                      "dependencies": "relations", "predecessors": "relations",
+                      "completion_date": "completed_on", "actual_completion": "completed_on",
+                      "actual_completion_date": "completed_on"}
 # Shortcuts for the most asked-for fields of data.filter.
 _TASK_FILTER_SHORTCUTS = {"assignee": "AssigneeName", "status": "Status", "priority": "Priority"}
 _DUE_KEYS = ("due_before", "due_after", "due_from", "due_to")
 TASK_SEARCH_DEFAULT_TOP = 25
+TASK_RELATIONS_PAGE = 100  # relations=true: rows per page by default (one read per task)
 
 
 def _task_list_options(d: dict, project_id: str | None, task_type: str | None):
@@ -114,7 +123,10 @@ def _task_list_options(d: dict, project_id: str | None, task_type: str | None):
             "as_of, filter ({field: value} on any task field), search (text matched against "
             "title / ID / display ID / external ID, best matches first — use it for lookups and "
             "duplicate checks), top (max rows to return), fields (row fields to return), "
-            "summarize_by. Pass the task type as the task_type argument."
+            "summarize_by, changed_since (YYYY-MM-DD: changed or created on or after that day), "
+            "relations (true: each row gets its Predecessors / Successors), completed_on (true: each "
+            "row gets CALM's Actual Completion Date, from yesterday's analytics snapshot). Pass the task type as "
+            "the task_type argument."
         )
     where = opts.pop("filter", None) or {}
     if not isinstance(where, dict):
@@ -129,7 +141,7 @@ def _task_list_options(d: dict, project_id: str | None, task_type: str | None):
             where[field] = value
     if where:
         opts["where"] = where
-    for key in ("overdue", "include_obsolete", "done"):
+    for key in ("overdue", "include_obsolete", "done", "relations", "completed_on"):
         if key in opts:
             flag = opts[key]
             flag = {"true": True, "yes": True, "false": False, "no": False}.get(str(flag).strip().lower(), flag)
@@ -138,7 +150,7 @@ def _task_list_options(d: dict, project_id: str | None, task_type: str | None):
             opts[key] = flag
     if "as_of" in opts and "overdue" not in opts:
         raise ValueError("as_of is the day overdue is judged on — pass it with overdue")
-    for key in (*_DUE_KEYS, "as_of"):
+    for key in (*_DUE_KEYS, "as_of", "changed_since"):
         if key in opts:
             opts[key] = client.api_date(opts[key], key)
     if "top" in opts:
@@ -578,6 +590,47 @@ def _with_not_written(result: Any, not_written: dict) -> Any:
 
 
 _COMMENT_TEXT_KEYS = ("text", "content", "comment", "body", "message", "note")
+
+
+def _person_name(email: str) -> str:
+    """jane.doe@x.com -> Jane Doe; anything else as given."""
+    who = str(email).strip()
+    parts = re.split(r"[._\-]+", who.split("@")[0])
+    if "@" in who and len(parts) >= 2 and all(p.isalpha() for p in parts):
+        who = " ".join(p.capitalize() for p in parts)
+    return who
+
+
+# Keys an update can carry that are not task fields (popped before the write).
+_UNCHANGED_KEYS = ("if_unchanged_since", "expected_last_changed", "last_changed_as_read")
+_APPROVER_KEYS = ("approved_by", "approver")
+BATCH_MAX = 100
+_NOT_FIELDS = {"token", "task_id", "base_url", "user_email", "project_id"}
+
+
+def _change_note(verb: str, kwargs: dict, who: str, approver: Any) -> str:
+    """The comment that records who made a change through the agent (and who approved it)."""
+    fields = [k for k, v in kwargs.items() if v is not None and k not in _NOT_FIELDS and k != "extra_fields"]
+    fields += list((kwargs.get("extra_fields") or {}).keys())
+    line = f"{verb} via AI agent by {_person_name(who)}"
+    if approver not in (None, ""):
+        line += f", approved by {approver}"
+    return line + (f" — fields: {', '.join(fields)}" if fields else "")
+
+
+def _check_unchanged(task_id: str, expected: Any, h: Any) -> None:
+    """Refuse a write when the task changed after the caller read it. Can't read it: refuse too."""
+    try:
+        raw = client._get(f"{client._base_url(h.base_url)}/api/calm-tasks/v1/tasks/{task_id}", h.token)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"Not written: could not check whether the task changed since it was read ({exc}).") from exc
+    current = (raw or {}).get("lastChangedTimestamp") if isinstance(raw, dict) else None
+    want = None if expected in (None, "", "none", "None") else str(expected).strip()
+    if (current or None) != want:
+        raise ValueError(
+            f"Not written: the task was changed at {current or 'creation'} after it was read "
+            f"(Last Changed then: {want or 'never'}). Read it again, check the change, and retry with "
+            "the new Last Changed as if_unchanged_since.")
 
 
 def _added_by(text: str | None, signed_in_user: str | None, acting_email: str | None) -> str | None:
@@ -1525,6 +1578,23 @@ def register(mcp: FastMCP) -> None:
                     empty when the phases have no dates), Story Points,
                     Deliverable (+ID; the roadmap deliverable the task belongs
                     to — empty on a task that has none).
+                    More list options: changed_since (YYYY-MM-DD: changed or
+                    created on or after that day — for weekly refreshes);
+                    relations (true: rows get Predecessors / Successors as
+                    display IDs, one read per task, 100 rows a page by
+                    default — page on with skip; not with summarize_by);
+                    completed_on (true: rows get "Completed On", CALM's Actual
+                    Completion Date from its analytics, as of yesterday).
+                - tasks / requirements update: data may also hold
+                    if_unchanged_since (the task's "Last Changed" as you read
+                    it: the write is refused if it changed since — use it
+                    whenever a person approved the change from what they
+                    saw) and approved_by (the approver's name). Each change
+                    gets a comment naming the person (and approver) because
+                    CALM shows "API" as the author. Several at once: no
+                    resource_id, data={"updates": [{"id": <ID or display ID>,
+                    <fields>}, ...]} (max 100; keys outside "updates" apply to
+                    all) → one result per task.
                     With summarize_by the result is {Grouped By, Groups: [{<fields>,
                     Tasks, Effort, Tasks Without Effort}], Total Tasks, Total
                     Effort, Tasks Without Effort, Note} plus "Warning" (names that
@@ -1574,7 +1644,9 @@ def register(mcp: FastMCP) -> None:
                 # --- sub-entity / relationship resources ---
                 - task_relations: list → resource_id=task (a requirement's linked
                     items); create → resource_id=parent task_id,
-                    data={relation_task_id (required), relation_type (default "0")};
+                    data={relation_task_id (required), relation_type (default "0";
+                    "predecessor" = relation_task_id is this task's predecessor,
+                    "successor" = it is this task's successor)};
                     delete → resource_id=relation_id
                 - task_comments: list → resource_id=task (its comments);
                     create → resource_id=task_id, data={text, extra_fields};
@@ -1747,6 +1819,8 @@ def register(mcp: FastMCP) -> None:
             if operation in ("list", "get"):
                 return exc.answer  # a read asks; a write never goes to a guessed CALM
             raise
+        if operation in ("create", "update", "delete"):
+            refuse_if_read_only(h)
         try:
             result = _calm_resource(h, resource, operation, project_id, resource_id, task_type,
                                     data, user_email)
@@ -1788,6 +1862,39 @@ def register(mcp: FastMCP) -> None:
             d = {**d, "project_id": _resolve_project_id(d["project_id"], h)}
         project_id = project_id or d.get("project_id")
 
+        # Several tasks / requirements at once: one result per item, never all-or-nothing.
+        if resource in ("tasks", "requirements") and operation == "update" and not resource_id \
+                and isinstance(d.get("updates"), list):
+            ensure_writes_enabled()
+            items = d["updates"]
+            if not items or len(items) > BATCH_MAX:
+                raise ValueError(f"updates must hold 1 to {BATCH_MAX} items, each with its id and the fields to change")
+            shared = {k: v for k, v in d.items() if k != "updates"}
+            results: list = []
+            for n, item in enumerate(items, 1):
+                item = dict(parse_data(item)) if not isinstance(item, dict) else dict(item)
+                ident = None
+                for key in ("id", "task_id", "requirement_id", "resource_id", "display_id"):
+                    if item.get(key):
+                        ident = item.pop(key)
+                        break
+                if not ident:
+                    results.append({"Item": n, "Result": "failed", "Error": "no id"})
+                    continue
+                try:
+                    out = _calm_resource(h, resource, "update", project_id, ident, task_type,
+                                         {**shared, **item}, user_email)
+                except Exception as exc:  # noqa: BLE001 — reported for this item, the rest go on
+                    results.append({"Item": n, "ID": ident, "Result": "failed", "Error": str(exc)[:300]})
+                    continue
+                row = {"Item": n, "ID": ident, "Result": "updated"}
+                if isinstance(out, dict):
+                    row.update({k: out[k] for k in ("Display ID", "Title", "Status", "Not Written", "Change Note")
+                                if out.get(k) is not None})
+                results.append(row)
+            done = sum(1 for r in results if r["Result"] == "updated")
+            return {"Updated": done, "Failed": len(results) - done, "Results": results}
+
         # Title / name: whichever word the agent used for the item's name.
         if operation in ("create", "update"):
             if resource in _TITLED and not d.get("title") and d.get("name"):
@@ -1803,13 +1910,41 @@ def register(mcp: FastMCP) -> None:
         def _finish(write, **kwargs):
             """Save a task / requirement, link it under its parent, and report
             anything that could not be written."""
+            if operation == "update" and check_unchanged:
+                _check_unchanged(kwargs["task_id"], expected_changed, h)
             result = _save_task(write, kwargs, not_written, asked)
             result = _keep_dates(result, kwargs, h, acting_email, not_written)
             if link_under:
                 result = _link_under(result, link_under, h, acting_email, not_written)
+            result = _record_change(result, kwargs)
             return _with_not_written(result, not_written)
+
+        def _record_change(result, kwargs):
+            """On a service-key connection CALM shows "API" as the author: add a comment
+            naming the person (and the approver) on every change made through the agent."""
+            if (h.signed_in_user or not acting_email or not isinstance(result, dict)
+                    or os.getenv("CALM_CHANGE_NOTES", "true").strip().lower() in ("false", "0", "no", "off")):
+                return result
+            task_id = result.get("ID") or kwargs.get("task_id")
+            if not task_id:
+                return result
+            text = _change_note("Changed" if operation == "update" else "Created", kwargs, acting_email, approver)
+            try:
+                client.create_task_comment(token=h.token, task_id=task_id, text=text,
+                                           base_url=h.base_url, user_email=acting_email)
+            except Exception as exc:  # noqa: BLE001 — the change itself is saved
+                return {**result, "Change Note": f"not added: {str(exc)[:200]}"}
+            return {**result, "Change Note": text}
+        check_unchanged, expected_changed, approver = False, None, None
         if task_write:
             ensure_writes_enabled()
+            d = dict(d)
+            for key in _UNCHANGED_KEYS:
+                if key in d:
+                    check_unchanged, expected_changed = True, d.pop(key)
+            for key in _APPROVER_KEYS:
+                if key in d:
+                    approver = d.pop(key)
             d, not_written = _task_write_data(d)
             if operation == "update" and not any(
                     v is not None for k, v in d.items() if k != "project_id"):
@@ -1988,6 +2123,9 @@ def register(mcp: FastMCP) -> None:
                     if "top" in opts or "skip" in opts:
                         raise ValueError("top / skip do not apply to summarize_by (a summary is "
                                          "already small) — drop them")
+                    if opts.get("relations"):
+                        raise ValueError("relations adds each task's predecessors / successors to rows; "
+                                         "it does not apply to summarize_by — drop one of them")
                 if opts.get("fields") is not None:
                     client.select_task_fields([], opts["fields"])
                 all_rows = client.get_tasks(
@@ -2057,6 +2195,11 @@ def register(mcp: FastMCP) -> None:
                 if bounds:
                     rows, _ = client.due_between(rows, bounds)
                     filters.update(bounds)
+                if opts.get("changed_since"):
+                    # A task never changed since it was created counts by its creation.
+                    since = opts["changed_since"]
+                    rows = [r for r in rows if str(r.get("Last Changed") or r.get("Created") or "")[:10] >= since]
+                    filters["changed_since"] = since
                 search = opts.get("search")
                 if search is not None:
                     rows = client.search_tasks(rows, search)
@@ -2112,10 +2255,37 @@ def register(mcp: FastMCP) -> None:
                 skip, top = _page_bounds(opts)
                 if top is None and search is not None:
                     top = TASK_SEARCH_DEFAULT_TOP
+                if opts.get("relations"):
+                    # One relations read per task: a page at a time.
+                    top = min(top or TASK_RELATIONS_PAGE, LIST_ROW_LIMIT)
                 total = len(rows)
                 rows = rows[skip:skip + top] if top is not None else rows[skip:]
                 if opts.get("fields") is not None:
                     rows = client.select_task_fields(rows, opts["fields"])
+                if opts.get("relations"):
+                    rows = [dict(r) for r in rows]
+                    not_read = client.add_task_links(
+                        h.token, rows, {r.get("ID"): r.get("Display ID") or r.get("ID") for r in all_rows + others},
+                        h.base_url)
+                    check["Relations"] = ("Predecessors / Successors are display IDs; Other Relations keep "
+                                          "SAP's code (e.g. 0 = an item linked under a requirement)")
+                    if not_read:
+                        check["Relations Not Read"] = not_read
+                if opts.get("completed_on"):
+                    # CALM's Actual Completion Date is not in the Tasks API; its task
+                    # analytics has it (actualCompDate), as of the last daily snapshot.
+                    rows = [dict(r) for r in rows]
+                    done_on: dict = {}
+                    snapshot = None
+                    for a in client.get_analytics(h.token, "DP_TASKS", h.base_url, project_id=project_id):
+                        if a.get("taskGUID") and a.get("actualCompDate"):
+                            done_on[a["taskGUID"]] = a["actualCompDate"]
+                        snapshot = snapshot or a.get("Snapshot")
+                    for r in rows:
+                        r["Completed On"] = done_on.get(r.get("ID"))
+                    check["Completed On"] = (f"CALM's Actual Completion Date from its analytics snapshot of "
+                                             f"{snapshot or 'unknown date'}: a task finished since then shows "
+                                             "none yet")
                 if top is None and not unmatched and not filters and not skip and not hidden and not others:
                     return rows
                 # Shaped answer: say how much there is, not just what fits.
@@ -2962,14 +3132,23 @@ def register(mcp: FastMCP) -> None:
                 relation_task_id = d.get("relation_task_id")
                 if not relation_task_id:
                     raise ValueError("data must include 'relation_task_id'")
-                return client.create_task_relation(
+                kind = str(d.get("relation_type", "0")).strip()
+                code = client.RELATION_CODES.get(kind.lower(), kind)
+                note = None
+                if code == "20":
+                    # "X is T's successor" is written as "T is X's predecessor": SAP refuses
+                    # most codes on create, and "2" is the one verified live.
+                    task_id, relation_task_id, code = relation_task_id, task_id, "2"
+                    note = "Written on the successor task as its predecessor link; both tasks show it."
+                result = client.create_task_relation(
                     token=h.token,
                     task_id=task_id,
                     relation_task_id=relation_task_id,
-                    relation_type=str(d.get("relation_type", "0")),
+                    relation_type=code,
                     base_url=h.base_url,
                     user_email=acting_email,
                 )
+                return {**result, "Note": note} if note and isinstance(result, dict) else result
             elif operation == "delete":
                 ensure_writes_enabled()
                 if not resource_id:
