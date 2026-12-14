@@ -75,6 +75,17 @@ def test_relations_put_predecessors_and_successors_on_each_row(calm):
     assert out["Total Matching"] == 3
 
 
+def test_fields_can_name_the_relation_columns(calm):
+    # Live 2026-12-14: fields with "Predecessors" was refused as an unknown field.
+    links = {"id-1": [{"id": "r", "type": "2", "relationTaskId": "id-2"}], "id-2": []}
+    with patch("src.calm.client.get_tasks", return_value=ROWS[:2]), \
+            patch("src.calm.client._get", side_effect=lambda url, token: links[url.split("/tasks/")[1].split("/")[0]]):
+        out = calm(Ctx(), resource="tasks", operation="list", project_id="p1",
+                   data={"relations": True, "fields": ["Display ID", "Title", "Predecessors", "Successors"]})
+    row = {r["ID"]: r for r in out["Tasks"]}["id-1"]
+    assert row["Predecessors"] == ["3-2"] and row["Title"] == "Task 1" and "Status" not in row
+
+
 def test_a_failed_relations_read_is_reported_on_its_row(calm):
     with patch("src.calm.client.get_tasks", return_value=ROWS[:1]), \
             patch("src.calm.client._get", side_effect=RuntimeError("HTTP 500")):

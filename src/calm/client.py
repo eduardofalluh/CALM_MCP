@@ -2083,15 +2083,18 @@ def _format_task(
 
 
 TASK_FIELDS = tuple(_format_task({}))
+# Added after field selection by the list options relations / completed_on.
+OPTION_TASK_FIELDS = ("Predecessors", "Successors", "Other Relations", "Relations Not Read", "Completed On")
 
 
 def select_task_fields(rows: list[dict], fields: Any) -> list[dict]:
     """Keep only the named fields (plus "ID") on each row, to shrink large lists."""
     wanted = _as_list(fields)
-    bad = [f for f in wanted if f not in TASK_FIELDS]
+    bad = [f for f in wanted if f not in TASK_FIELDS + OPTION_TASK_FIELDS]
     if not wanted or bad:
-        raise ValueError(f"fields must be one or more of {', '.join(TASK_FIELDS)} (got {bad or wanted})")
-    keep = ["ID"] + [f for f in wanted if f != "ID"]
+        raise ValueError(f"fields must be one or more of {', '.join(TASK_FIELDS + OPTION_TASK_FIELDS)} "
+                         f"(got {bad or wanted})")
+    keep = ["ID"] + [f for f in wanted if f != "ID" and f not in OPTION_TASK_FIELDS]
     return [{k: r.get(k) for k in keep} for r in rows]
 
 
