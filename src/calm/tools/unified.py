@@ -3200,8 +3200,12 @@ def register(mcp: FastMCP) -> None:
                     user_email=acting_email,
                 )
                 label = client.RELATION_LABELS.get(code, f"type {code}")
+                try:  # people know the other task by its number, not its internal ID
+                    other = client.get_task(h.token, relation_task_id, h.base_url).get("Display ID")
+                except Exception:  # noqa: BLE001
+                    other = None
                 result = _with_note(result, _post_note(
-                    h, task_id, _by(f"Link added ({label}: {relation_task_id})"), acting_email))
+                    h, task_id, _by(f"Link added ({label}: {other or relation_task_id})"), acting_email))
                 return {**result, "Note": note} if note and isinstance(result, dict) else result
             elif operation == "delete":
                 ensure_writes_enabled()

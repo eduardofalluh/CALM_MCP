@@ -300,6 +300,7 @@ def test_tags_links_and_test_case_links_are_noted_on_the_task(calm):
     tags, link, tc = _notes(note)
     assert tags == "Tags set to: SIT via AI agent by Jane Doe, approved by Pat Lead"
     assert link.startswith("Link added (Predecessor: ") and "Jane Doe" in link
+
     assert tc.startswith("Test case ") and tc.endswith(" linked via AI agent by Jane Doe")
     assert [c.kwargs["task_id"] for c in note.call_args_list] == [TID, TID, TID]
     assert out["Change Note"] == tc
@@ -334,3 +335,12 @@ def test_a_deleted_sub_task_is_recorded_on_its_parent(calm):
     assert out["Deleted"] == {"Display ID": "3-9", "Title": "Old step", "Type": "Sub-task"}
     assert note.call_args.kwargs["task_id"] == OTHER
     assert note.call_args.kwargs["text"] == 'Sub-task 3-9 "Old step" deleted via AI agent by Jane Doe'
+
+
+def test_a_link_note_names_the_other_task_by_its_number(calm):
+    with patch("src.calm.client.create_task_relation", return_value={"ID": "rel"}), \
+            patch("src.calm.client.get_task", return_value={"ID": OTHER, "Display ID": "3-65787"}), \
+            patch("src.calm.client.create_task_comment", return_value={}) as note:
+        calm(Ctx(), resource="task_relations", operation="create", resource_id=TID,
+             data={"relation_task_id": OTHER, "relation_type": "predecessor"}, user_email=ME)
+    assert note.call_args.kwargs["text"] == "Link added (Predecessor: 3-65787) via AI agent by Jane Doe"
