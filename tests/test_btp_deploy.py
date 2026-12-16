@@ -128,6 +128,22 @@ def test_every_tool_call_leaves_one_audit_line_without_content(caplog):
               fails=True)
     lines = [r.getMessage() for r in caplog.records]
     assert lines[0].startswith("AUDIT user=local tenant=lutron tool=calm_resource resource=tasks operation=list "
-                               "outcome=ok ms=")
+                               "item=- outcome=ok ms=")
     assert "tenant=? " in lines[1] and "outcome=failed (ValueError)" in lines[1]
     assert not any("salary" in line or "SAP said" in line for line in lines)  # never the content
+
+
+def test_a_write_names_the_item_it_touched(caplog):
+    caplog.set_level(logging.INFO, logger="calm-mcp.audit")
+    middleware = AuditMiddleware()
+    made = SimpleNamespace(structured_content={"result": {"ID": "c8978dd6-0fea-454a-aff7-893649898952",
+                                                          "Title": "secret plan"}})
+
+    async def created(context):
+        return made
+    asyncio.run(middleware.on_call_tool(SimpleNamespace(message=SimpleNamespace(
+        name="calm_resource", arguments={"resource": "tasks", "operation": "create"})), created))
+    _call(middleware, "calm_resource", {"resource": "tasks", "operation": "delete", "resource_id": "3-64936"})
+    lines = [r.getMessage() for r in caplog.records]
+    assert "item=c8978dd6-0fea-454a-aff7-893649898952 " in lines[0] and "secret" not in lines[0]
+    assert "operation=delete item=3-64936 " in lines[1]

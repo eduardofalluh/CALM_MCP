@@ -180,7 +180,8 @@ def test_task_writes_by_display_id(calm, resource, operation, fn, kw):
     with patch.object(client, "get_task", return_value=_task()) as gt, \
          patch.object(client, fn, return_value={"ok": True}) as w:
         calm(Ctx(), resource=resource, operation=operation, project_id=P_UUID, resource_id="3-60729", **kw)
-    assert gt.call_args.args[1] == "3-60729" and gt.call_args.kwargs["project_id"] == P_UUID
+    first = gt.call_args_list[0]  # a delete then reads it again to record what was deleted
+    assert first.args[1] == "3-60729" and first.kwargs["project_id"] == P_UUID
     assert w.call_args.kwargs["task_id"] == T_UUID
 
 
@@ -233,10 +234,12 @@ def test_secondary_display_ids_without_project_pass_through_as_before(calm):
 
 
 @pytest.mark.parametrize("ident", [T_UUID, "T1", "task-123"])
-def test_other_ids_are_never_looked_up(calm, ident):
-    with patch.object(client, "get_task") as gt, patch.object(client, "delete_task", return_value={}) as dl:
+def test_other_ids_are_deleted_as_given(calm, ident):
+    # The delete reads the item only to record what was deleted; an item it can't read is
+    # still deleted by the ID given.
+    with patch.object(client, "get_task", side_effect=client.NotFound("no")), \
+            patch.object(client, "delete_task", return_value={}) as dl:
         calm(Ctx(), resource="tasks", operation="delete", resource_id=ident)
-    gt.assert_not_called()
     assert dl.call_args.kwargs["task_id"] == ident
 
 

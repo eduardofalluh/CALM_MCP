@@ -620,6 +620,34 @@ def _change_note(verb: str, kwargs: dict, who: str, approver: Any) -> str:
     return line + (f" — fields: {', '.join(fields)}" if fields else "")
 
 
+def _post_note(h: Any, task_id: Any, text: str, acting_email: str | None) -> str | None:
+    """Record on the task who did something through the agent: on a service-key connection
+    CALM's history shows "API". Returns the note, "not added: <why>", or None when no note
+    is due (the person's own sign-in is recorded by CALM itself, no known person, or
+    CALM_CHANGE_NOTES is off)."""
+    if (h.signed_in_user or not acting_email or not task_id
+            or os.getenv("CALM_CHANGE_NOTES", "true").strip().lower() in ("false", "0", "no", "off")):
+        return None
+    try:
+        client.create_task_comment(token=h.token, task_id=task_id, text=text,
+                                   base_url=h.base_url, user_email=acting_email)
+    except Exception as exc:  # noqa: BLE001 — the action itself is done
+        return f"not added: {str(exc)[:200]}"
+    return text
+
+
+def _no_task_note(acting_email: str | None) -> str | None:
+    """A delete given only the link's / comment's own ID: no task to note it on."""
+    return ("not added: pass data.task_id (the task it was on) to record who removed it on the task"
+            if acting_email else None)
+
+
+def _with_note(result: Any, note: str | None) -> Any:
+    if note is None:
+        return result
+    return {**result, "Change Note": note} if isinstance(result, dict) else {"Result": result, "Change Note": note}
+
+
 def _check_unchanged(task_id: str, expected: Any, h: Any) -> None:
     """Refuse a write when the task changed after the caller read it. Can't read it: refuse too."""
     try:
@@ -635,7 +663,8 @@ def _check_unchanged(task_id: str, expected: Any, h: Any) -> None:
             "the new Last Changed as if_unchanged_since.")
 
 
-def _added_by(text: str | None, signed_in_user: str | None, acting_email: str | None) -> str | None:
+def _added_by(text: str | None, signed_in_user: str | None, acting_email: str | None,
+              verb: str = "Added") -> str | None:
     """A comment names the person using the agent when CALM can't: on a service-key
     connection CALM shows the author as "API". With the person's own sign-in
     (OAuth) CALM shows them as the author already, so nothing is added."""
@@ -645,7 +674,7 @@ def _added_by(text: str | None, signed_in_user: str | None, acting_email: str | 
     parts = re.split(r"[._\-]+", who.split("@")[0])
     if "@" in who and len(parts) >= 2 and all(p.isalpha() for p in parts):
         who = " ".join(p.capitalize() for p in parts)  # jane.doe@x.com -> Jane Doe
-    line = f"Added by {who} via AI agent"
+    line = f"{verb} by {who} via AI agent"
     said = str(text).lower()
     if who.lower() in said or str(acting_email).strip().lower() in said:
         return text  # already names the person (e.g. the agent's own attribution comment)
@@ -1591,9 +1620,11 @@ def register(mcp: FastMCP) -> None:
                     if_unchanged_since (the task's "Last Changed" as you read
                     it: the write is refused if it changed since — use it
                     whenever a person approved the change from what they
-                    saw) and approved_by (the approver's name). Each change
-                    gets a comment naming the person (and approver) because
-                    CALM shows "API" as the author. Several at once: no
+                    saw) and approved_by (the approver's name; any write takes
+                    it). Every change through the agent (create, update, tags,
+                    links, comment edits, deletes) gets a comment naming the
+                    person (and approver) because CALM shows "API" as the
+                    author; a deleted sub-task is noted on its parent. Several at once: no
                     resource_id, data={"updates": [{"id": <ID or display ID>,
                     <fields>}, ...]} (max 100; keys outside "updates" apply to
                     all) → one result per task.
@@ -1649,11 +1680,13 @@ def register(mcp: FastMCP) -> None:
                     data={relation_task_id (required), relation_type (default "0";
                     "predecessor" = relation_task_id is this task's predecessor,
                     "successor" = it is this task's successor)};
-                    delete → resource_id=relation_id
+                    delete → resource_id=relation_id, data={task_id} (the task it
+                    was on, so the removal is noted there)
                 - task_comments: list → resource_id=task (its comments);
                     create → resource_id=task_id, data={text, extra_fields};
                     update → resource_id=comment_id, data={text, extra_fields};
-                    delete → resource_id=comment_id
+                    delete → resource_id=comment_id, data={task_id} (so the
+                    deletion is noted on the task)
                 - task_tags: update (set/replace a TASK's tags; not test cases) → resource_id=task_id,
                     data={tags: ["Group: Tag", ...]}. Pass project_id to validate the
                     tags against the project's configured list (recommended — CALM
@@ -1844,8 +1877,9 @@ def register(mcp: FastMCP) -> None:
 
     def _calm_resource(h, resource, operation, project_id, resource_id, task_type, data, user_email):
         d = parse_data(data)
-        # Prefer an explicitly-passed acting user, else the header-derived email.
-        acting_email = user_email or h.user_email
+        # The person the server verified always wins: an agent can't record a change under
+        # another name. Without a verified sign-in, the passed acting user, else the header's.
+        acting_email = h.user_email if h.verified_person else (user_email or h.user_email)
 
         # The item's ID inside data (data.id) instead of resource_id.
         if not resource_id and (operation in ("get", "update", "delete") or (
@@ -1922,22 +1956,41 @@ def register(mcp: FastMCP) -> None:
             return _with_not_written(result, not_written)
 
         def _record_change(result, kwargs):
-            """On a service-key connection CALM shows "API" as the author: add a comment
-            naming the person (and the approver) on every change made through the agent."""
-            if (h.signed_in_user or not acting_email or not isinstance(result, dict)
-                    or os.getenv("CALM_CHANGE_NOTES", "true").strip().lower() in ("false", "0", "no", "off")):
-                return result
-            task_id = result.get("ID") or kwargs.get("task_id")
-            if not task_id:
+            """Add a comment naming the person (and the approver) on every change made through the agent."""
+            if not isinstance(result, dict):
                 return result
             text = _change_note("Changed" if operation == "update" else "Created", kwargs, acting_email, approver)
+            return _with_note(result, _post_note(h, result.get("ID") or kwargs.get("task_id"), text, acting_email))
+
+        def _by(what):
+            """One-line note: "<what> via AI agent by <person>[, approved by <approver>]"."""
+            line = f"{what} via AI agent by {_person_name(acting_email)}"
+            return line + (f", approved by {approver}" if approver not in (None, "") else "")
+
+        def _delete_task_traced(item_id):
+            """Delete a task / requirement and say what it was; its own comments go with it, so a
+            sub-task's deletion is recorded on its parent."""
             try:
-                client.create_task_comment(token=h.token, task_id=task_id, text=text,
-                                           base_url=h.base_url, user_email=acting_email)
-            except Exception as exc:  # noqa: BLE001 — the change itself is saved
-                return {**result, "Change Note": f"not added: {str(exc)[:200]}"}
-            return {**result, "Change Note": text}
+                gone = client.get_task(h.token, item_id, h.base_url, project_id=project_id)
+            except Exception:  # noqa: BLE001 — delete by the ID given, as before
+                gone = None
+            result = client.delete_task(token=h.token, task_id=(gone or {}).get("ID") or item_id,
+                                        base_url=h.base_url, user_email=acting_email)
+            if not gone:
+                return result
+            result = {**result, "Deleted": {"Display ID": gone.get("Display ID"), "Title": gone.get("Title"),
+                                            "Type": gone.get("Type")}} if isinstance(result, dict) else result
+            if gone.get("Parent ID"):
+                result = _with_note(result, _post_note(h, gone["Parent ID"], _by(
+                    f"{gone.get('Type') or 'Item'} {gone.get('Display ID')} \"{gone.get('Title')}\" deleted"),
+                    acting_email))
+            return result
         check_unchanged, expected_changed, approver = False, None, None
+        if operation in ("create", "update", "delete") and not task_write:
+            d = dict(d)
+            for key in _APPROVER_KEYS:
+                if key in d:
+                    approver = d.pop(key)
         if task_write:
             ensure_writes_enabled()
             d = dict(d)
@@ -2362,9 +2415,7 @@ def register(mcp: FastMCP) -> None:
                 ensure_writes_enabled()
                 if not resource_id:
                     raise ValueError("resource_id is required for delete operation")
-                return client.delete_task(
-                    token=h.token, task_id=resource_id, base_url=h.base_url, user_email=acting_email
-                )
+                return _delete_task_traced(resource_id)
             elif operation == "get":
                 if not resource_id:
                     raise ValueError("resource_id is required for get: the task's ID (UUID) or display ID")
@@ -2429,9 +2480,7 @@ def register(mcp: FastMCP) -> None:
                 ensure_writes_enabled()
                 if not resource_id:
                     raise ValueError("resource_id is required for delete operation")
-                return client.delete_task(
-                    token=h.token, task_id=resource_id, base_url=h.base_url, user_email=acting_email
-                )
+                return _delete_task_traced(resource_id)
             elif operation == "get":
                 # By UUID: read the requirement directly. By display ID (e.g.
                 # "3-60729"), external ID or title: look it up in the project.
@@ -3150,14 +3199,19 @@ def register(mcp: FastMCP) -> None:
                     base_url=h.base_url,
                     user_email=acting_email,
                 )
+                label = client.RELATION_LABELS.get(code, f"type {code}")
+                result = _with_note(result, _post_note(
+                    h, task_id, _by(f"Link added ({label}: {relation_task_id})"), acting_email))
                 return {**result, "Note": note} if note and isinstance(result, dict) else result
             elif operation == "delete":
                 ensure_writes_enabled()
                 if not resource_id:
                     raise ValueError("resource_id (relation_id) is required to delete a task relation")
-                return client.delete_task_relation(
+                result = client.delete_task_relation(
                     token=h.token, relation_id=resource_id, base_url=h.base_url, user_email=acting_email
                 )
+                return _with_note(result, _post_note(h, d.get("task_id"), _by("Link removed"), acting_email)
+                                  if d.get("task_id") else _no_task_note(acting_email))
             elif operation in ("get", "list"):  # a task's relations (a requirement's linked items)
                 task_id = resource_id or d.get("task_id")
                 if not task_id:
@@ -3193,7 +3247,7 @@ def register(mcp: FastMCP) -> None:
                 return client.update_task_comment(
                     token=h.token,
                     comment_id=resource_id,
-                    text=text,
+                    text=_added_by(text, h.signed_in_user, acting_email, "Edited"),
                     extra_fields=d.get("extra_fields"),
                     base_url=h.base_url,
                     user_email=acting_email,
@@ -3202,9 +3256,11 @@ def register(mcp: FastMCP) -> None:
                 ensure_writes_enabled()
                 if not resource_id:
                     raise ValueError("resource_id (comment_id) is required to delete a task comment")
-                return client.delete_task_comment(
+                result = client.delete_task_comment(
                     token=h.token, comment_id=resource_id, base_url=h.base_url, user_email=acting_email
                 )
+                return _with_note(result, _post_note(h, d.get("task_id"), _by("A comment was deleted"), acting_email)
+                                  if d.get("task_id") else _no_task_note(acting_email))
             elif operation in ("get", "list"):  # a task's comments
                 task_id = resource_id or d.get("task_id")
                 if not task_id:
@@ -3233,7 +3289,10 @@ def register(mcp: FastMCP) -> None:
                 result = client.set_task_tags(
                     token=h.token, task_id=task_id, tags=tags, base_url=h.base_url, user_email=acting_email
                 )
-                return _tags_kept(result, task_id, tags, h)
+                result = _tags_kept(result, task_id, tags, h)
+                shown = ", ".join(map(str, tags)) if isinstance(tags, (list, tuple)) else str(tags)
+                return _with_note(result, _post_note(h, task_id, _by(f"Tags set to: {shown or '(none)'}"),
+                                                     acting_email))
             elif operation in ("get", "list"):  # read a task's tags
                 task_id = resource_id or d.get("task_id")
                 if not task_id:
@@ -3392,7 +3451,7 @@ def register(mcp: FastMCP) -> None:
                 requirement_id = d.get("requirement_id")
                 if not requirement_id:
                     raise ValueError("data must include 'requirement_id'")
-                return client.link_test_case_to_requirement(
+                result = client.link_test_case_to_requirement(
                     token=h.token,
                     test_case_id=test_case_id,
                     requirement_id=requirement_id,
@@ -3400,6 +3459,8 @@ def register(mcp: FastMCP) -> None:
                     base_url=h.base_url,
                     user_email=acting_email,
                 )
+                return _with_note(result, _post_note(
+                    h, requirement_id, _by(f"Test case {test_case_id} linked"), acting_email))
             elif operation in ("get", "list"):  # read through the test case
                 tc_id = d.get("test_case_id") or resource_id
                 if not tc_id:

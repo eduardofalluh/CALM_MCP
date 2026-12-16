@@ -261,3 +261,76 @@ def test_a_read_only_person_cannot_write():
     refuse_if_read_only(CALMHeaders(token="t", base_url=BASE))
     with pytest.raises(PermissionError, match="read-only access"):
         refuse_if_read_only(CALMHeaders(token="t", base_url=BASE, read_only=True))
+
+
+# --- every action through the agent leaves who did it in CALM ----------------
+
+ME = "jane.doe@syntax.com"
+OTHER = "22222222-3333-4444-8555-666666666666"
+
+
+def _notes(note):
+    return [c.kwargs["text"] for c in note.call_args_list]
+
+
+def test_the_verified_person_wins_over_the_email_the_agent_passes(calm):
+    h = CALMHeaders(token="t", base_url=BASE, user_email="real.person@syntax.com", verified_person=True)
+    with patch("src.calm.tools.unified.get_calm_headers", return_value=h), \
+            patch("src.calm.client.update_task", return_value={"ID": TID}), \
+            patch("src.calm.client._get", return_value={"id": TID}), \
+            patch("src.calm.client.create_task_comment", return_value={}) as note:
+        calm(Ctx(), resource="tasks", operation="update", resource_id=TID,
+             data={"title": "x"}, user_email="someone.else@syntax.com")
+    assert "by Real Person" in _notes(note)[0] and "Someone" not in _notes(note)[0]
+
+
+def test_tags_links_and_test_case_links_are_noted_on_the_task(calm):
+    with patch("src.calm.client.set_task_tags", return_value={"ID": TID}), \
+            patch("src.calm.client._get", return_value={"id": TID}), \
+            patch("src.calm.tools.unified._tags_kept", side_effect=lambda r, *a: r), \
+            patch("src.calm.client.create_task_relation", return_value={"ID": "rel"}), \
+            patch("src.calm.client.link_test_case_to_requirement", return_value={"ok": True}), \
+            patch("src.calm.client.create_task_comment", return_value={}) as note:
+        calm(Ctx(), resource="task_tags", operation="update", resource_id=TID,
+             data={"tags": ["SIT"], "approved_by": "Pat Lead"}, user_email=ME)
+        calm(Ctx(), resource="task_relations", operation="create", resource_id=TID,
+             data={"relation_task_id": OTHER, "relation_type": "predecessor"}, user_email=ME)
+        out = calm(Ctx(), resource="test_case_links", operation="create", resource_id=OTHER,
+                   data={"requirement_id": TID}, user_email=ME)
+    tags, link, tc = _notes(note)
+    assert tags == "Tags set to: SIT via AI agent by Jane Doe, approved by Pat Lead"
+    assert link.startswith("Link added (Predecessor: ") and "Jane Doe" in link
+    assert tc.startswith("Test case ") and tc.endswith(" linked via AI agent by Jane Doe")
+    assert [c.kwargs["task_id"] for c in note.call_args_list] == [TID, TID, TID]
+    assert out["Change Note"] == tc
+
+
+def test_removing_a_link_or_comment_is_noted_when_the_task_is_named(calm):
+    with patch("src.calm.client.delete_task_relation", return_value={"deleted": "r"}), \
+            patch("src.calm.client.delete_task_comment", return_value={"deleted": "c"}), \
+            patch("src.calm.client.create_task_comment", return_value={}) as note:
+        named = calm(Ctx(), resource="task_relations", operation="delete", resource_id="r",
+                     data={"task_id": TID}, user_email=ME)
+        unnamed = calm(Ctx(), resource="task_comments", operation="delete", resource_id="c", user_email=ME)
+    assert named["Change Note"] == "Link removed via AI agent by Jane Doe"
+    assert unnamed["Change Note"].startswith("not added: pass data.task_id")
+    assert len(note.call_args_list) == 1
+
+
+def test_an_edited_comment_says_who_edited_it(calm):
+    with patch("src.calm.client.update_task_comment", return_value={}) as up:
+        calm(Ctx(), resource="task_comments", operation="update", resource_id="c",
+             data={"text": "Fixed"}, user_email=ME)
+    assert up.call_args.kwargs["text"] == "Fixed\n\nEdited by Jane Doe via AI agent"
+
+
+def test_a_deleted_sub_task_is_recorded_on_its_parent(calm):
+    gone = {"ID": TID, "Display ID": "3-9", "Title": "Old step", "Type": "Sub-task", "Parent ID": OTHER}
+    with patch("src.calm.client.get_task", return_value=gone), \
+            patch("src.calm.client.delete_task", return_value={"deleted": TID}) as dl, \
+            patch("src.calm.client.create_task_comment", return_value={}) as note:
+        out = calm(Ctx(), resource="tasks", operation="delete", resource_id=TID, user_email=ME)
+    assert dl.call_args.kwargs["task_id"] == TID
+    assert out["Deleted"] == {"Display ID": "3-9", "Title": "Old step", "Type": "Sub-task"}
+    assert note.call_args.kwargs["task_id"] == OTHER
+    assert note.call_args.kwargs["text"] == 'Sub-task 3-9 "Old step" deleted via AI agent by Jane Doe'

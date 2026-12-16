@@ -250,7 +250,8 @@ def _tenant_headers(ctx: Context, name: str) -> CALMHeaders:
     # Opened with the tenant's key: the access file may limit this person to reading.
     limited = person is not None and source.startswith("client_credentials") and tenants.read_only(entry, person)
     return CALMHeaders(token=token, base_url=entry.base_url, token_source=source, user_email=email,
-                       signed_in_user=signed_in_person(token), read_only=limited)
+                       signed_in_user=signed_in_person(token), read_only=limited,
+                       verified_person=bool(person and tenants.person_email(person)))
 
 
 def _connector_headers(ctx: Context, name: str, ask: bool) -> CALMHeaders:

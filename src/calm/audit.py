@@ -36,21 +36,36 @@ def _word(value) -> str:
     return text[:40] if text and all(c.isalnum() or c in "-_ ." for c in text) else ("-" if not text else "?")
 
 
+def _item(args: dict, result) -> str:
+    """Which item a write touched: the ID asked for, or the one SAP gave a new item. IDs only."""
+    if str(args.get("operation") or "").lower() not in ("create", "update", "delete"):
+        return "-"
+    data = args.get("data") if isinstance(args.get("data"), dict) else {}
+    given = args.get("resource_id") or data.get("id") or data.get("task_id")
+    try:
+        made = (getattr(result, "structured_content", None) or {}).get("result")
+        made = made.get("ID") if isinstance(made, dict) else None
+    except Exception:  # noqa: BLE001
+        made = None
+    return _word(given or made)
+
+
 class AuditMiddleware(Middleware):
     async def on_call_tool(self, context, call_next):  # type: ignore[override]
         args = getattr(context.message, "arguments", None) or {}
-        started, outcome = time.monotonic(), "ok"
+        started, outcome, result = time.monotonic(), "ok", None
         try:
-            return await call_next(context)
+            result = await call_next(context)
+            return result
         except Exception as exc:
             outcome = f"failed ({type(exc).__name__})"
             raise
         finally:
             try:
-                audit_log.info("AUDIT user=%s tenant=%s tool=%s resource=%s operation=%s outcome=%s ms=%d",
+                audit_log.info("AUDIT user=%s tenant=%s tool=%s resource=%s operation=%s item=%s outcome=%s ms=%d",
                                _caller(), _word(args.get("tenant")) if args.get("tenant") else "-",
                                getattr(context.message, "name", "?"), _word(args.get("resource")),
-                               _word(args.get("operation") or args.get("action")), outcome,
-                               int((time.monotonic() - started) * 1000))
+                               _word(args.get("operation") or args.get("action")), _item(args, result),
+                               outcome, int((time.monotonic() - started) * 1000))
             except Exception:  # noqa: BLE001 — the audit line never breaks the call
                 audit_log.warning("AUDIT line could not be written", exc_info=True)
